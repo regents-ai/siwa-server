@@ -5,6 +5,8 @@ a release moves those lines under its date. Which version and commit each releas
 
 ## Unreleased
 
+- **SIWA v3 Stage 0 runtime prerequisite (Debian Trixie / OpenSSL 3.5+).** Upgrade `Dockerfile` from `debian:bookworm-20261020-slim` (OpenSSL 3.0) to `hexpm/elixir:1.20.5-erlang-29.1.2-debian-trixie-20261027-slim` and `debian:trixie-20261027-slim`, and assert native `:mldsa65` availability via `SiwaServer.Release.verify_pqc_runtime!/0` during image build. No sign-in endpoints, headers, or database tables change.
+
 ## 29 November 2026, Runtime hardening and minimal /readyz
 
 - **Runtime & HTTP hardening.** Added non-root runtime `USER` in `Dockerfile`, raised `fly.toml`
