@@ -5,6 +5,8 @@ a release moves those lines under its date. Which version and commit each releas
 
 ## Unreleased
 
+## 29 November 2026, Runtime hardening and minimal /readyz
+
 - **Runtime & HTTP hardening.** Added non-root runtime `USER` in `Dockerfile`, raised `fly.toml`
   `kill_timeout` to `60s`, added `rel/vm.args.eex` (`+sbwt none` for Fly shared CPU), wired
   `SiwaServerWeb.Plugs.StrictHeaders` (`Content-Security-Policy`, `X-Content-Type-Options`,
