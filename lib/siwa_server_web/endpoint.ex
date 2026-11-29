@@ -1,6 +1,8 @@
 defmodule SiwaServerWeb.Endpoint do
   use Phoenix.Endpoint, otp_app: :siwa_server
 
+  plug SiwaServerWeb.Plugs.StrictHeaders
+
   # Serve at "/" the static files from "priv/static" directory.
   #
   # When code reloading is disabled (e.g., in production),

@@ -45,6 +45,8 @@ ENV LANG=C.UTF-8
 ENV PHX_SERVER=true
 ENV PORT=8080
 
-COPY --from=build /app/_build/prod/rel/siwa_server ./
+COPY --from=build --chown=nobody:root /app/_build/prod/rel/siwa_server ./
+
+USER nobody
 
 CMD ["/app/bin/siwa_server", "start"]

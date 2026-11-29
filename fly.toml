@@ -1,7 +1,7 @@
 app = "siwa-server"
 primary_region = "iad"
 kill_signal = "SIGTERM"
-kill_timeout = "5s"
+kill_timeout = "60s"
 
 [build]
   dockerfile = "Dockerfile"

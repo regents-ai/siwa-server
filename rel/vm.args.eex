@@ -1,0 +1,4 @@
+## Keep Erlang schedulers from busy-waiting on Fly shared vCPUs.
++sbwt none
++sbwtdcpu none
++sbwtdio none
