@@ -5,6 +5,13 @@ a release moves those lines under its date. Which version and commit each releas
 
 ## Unreleased
 
+- **Runtime & HTTP hardening.** Added non-root runtime `USER` in `Dockerfile`, raised `fly.toml`
+  `kill_timeout` to `60s`, added `rel/vm.args.eex` (`+sbwt none` for Fly shared CPU), wired
+  `SiwaServerWeb.Plugs.StrictHeaders` (`Content-Security-Policy`, `X-Content-Type-Options`,
+  `X-Frame-Options`, `Referrer-Policy`) on `Endpoint`, enabled active `Disallow: /` in
+  `priv/static/robots.txt`, and trimmed public `GET /readyz` to `{"ready": true/false}` (all 12
+  checks continue to run and log failures internally).
+
 ## 24 November 2026, Hardening & security advisories
 
 - **Security advisories.** Upgraded `db_connection` (`2.10.3`, `EEF-CVE-2026-133555`),

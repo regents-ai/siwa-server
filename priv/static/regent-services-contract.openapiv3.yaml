@@ -2528,52 +2528,10 @@ components:
       additionalProperties: false
     ReadinessResponse:
       type: object
-      required: [ready, checks]
+      required: [ready]
       properties:
         ready:
           type: boolean
-        checks:
-          type: object
-          required:
-            - database
-            - endpoint_secret
-            - receipt_secret
-            - siwa_ttls
-            - keystore_password
-            - hosted_keys
-            - base_rpc_url
-            - base_rpc_chain_id
-            - ethereum_rpc_url
-            - ethereum_rpc_chain_id
-            - world_rpc_url
-            - world_rpc_chain_id
-          properties:
-            database:
-              type: boolean
-            endpoint_secret:
-              type: boolean
-            receipt_secret:
-              type: boolean
-            siwa_ttls:
-              type: boolean
-            keystore_password:
-              type: boolean
-            hosted_keys:
-              type: boolean
-              description: KEYSTORE_PASSWORD opens a stored hosted connection key; true when none is stored.
-            base_rpc_url:
-              type: boolean
-            base_rpc_chain_id:
-              type: boolean
-            ethereum_rpc_url:
-              type: boolean
-            ethereum_rpc_chain_id:
-              type: boolean
-            world_rpc_url:
-              type: boolean
-            world_rpc_chain_id:
-              type: boolean
-          additionalProperties: false
       additionalProperties: false
     LooseObject:
       type: object

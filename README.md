@@ -101,7 +101,7 @@ mix phx.server
 | `/api/shared/siwa/agent-book/accept` | POST | Keep that person once the wallet has signed the message. |
 | `/agent-profiles/{profile_id}` | GET | A listed agent's public registration file. |
 | `/healthz` | GET | Liveness. |
-| `/readyz` | GET | Readiness, checked at most once every 30 seconds; requests in between get the last answer. It says which checks failed; the reasons go to the log. `hosted_keys` opens one stored hosted connection key with `KEYSTORE_PASSWORD`, and fails when it does not open. |
+| `/readyz` | GET | Readiness, checked at most once every 30 seconds; requests in between get the last answer (`{"ready": true}` or `503` `{"ready": false}`). All internal checks (including `hosted_keys`, which opens one stored hosted connection key with `KEYSTORE_PASSWORD`) still run and log individual failures internally without exposing internal subsystem names publicly. |
 | `/regent-services-contract.openapiv3.yaml` | GET | The served shared services contract. |
 | `/api/control/v1/...` | GET, POST, PATCH, DELETE | The control API, for Regent sites acting for a signed-in person. See [Control API](#control-api). |
 

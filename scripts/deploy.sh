@@ -13,7 +13,7 @@
 # Fly's logs stream into the release folder from before the deploy until the
 # checks after it are done. Every check runs even when another fails: the app
 # runs exactly two machines and both images name this commit, /readyz answers
-# ready with every check true, and the served agent helpers, the site example
+# ready, and the served agent helpers, the site example
 # and the guides are byte for byte the files in git.
 #
 # The release folder, tmp/releases/<time>-<commit>/, is kept as the record:
@@ -122,14 +122,14 @@ fi
 ready=0
 for _attempt in {1..12}; do
   if curl -fsS --max-time 10 "https://$host/readyz" >"$release/readyz.json" 2>&1 &&
-    jq -e '.ready == true and ([.checks[]] | all)' "$release/readyz.json" >/dev/null; then
+    jq -e '.ready == true' "$release/readyz.json" >/dev/null; then
     ready=1
     break
   fi
   sleep 5
 done
 if [[ $ready == 1 ]]; then
-  check "ok   /readyz ready, every check true"
+  check "ok   /readyz ready"
 else
   check "FAIL /readyz not ready after a minute: $(cat "$release/readyz.json")"
   failed=1
