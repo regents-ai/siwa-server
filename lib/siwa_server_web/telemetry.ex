@@ -109,6 +109,19 @@ defmodule SiwaServerWeb.Telemetry do
         description:
           "Billing checks that found Stripe disagreeing with the ledger, or a customer with two running subscriptions"
       ),
+      sum("siwa_server.billing.webhook_quarantined.total",
+        event_name: [:siwa_server, :billing, :webhook_quarantined],
+        measurement: :count,
+        tags: [:source, :outcome],
+        description:
+          "Inbound billing webhooks routed through signature-failure quarantine, by source and outcome"
+      ),
+      sum("siwa_server.billing.webhook_replayed.total",
+        event_name: [:siwa_server, :billing, :webhook_replayed],
+        measurement: :count,
+        tags: [:kind],
+        description: "Quarantined or dead-lettered billing webhooks replayed by an operator"
+      ),
       counter("siwa_server.siwa.cleanup.runs.total",
         event_name: [:siwa_server, :siwa, :cleanup],
         measurement: fn _measurements, _metadata -> 1 end,

@@ -8,14 +8,17 @@ defmodule SiwaServerWeb.StripeWebhookController do
 
   use SiwaServerWeb, :controller
 
-  alias SiwaServer.Billing.Notice
+  alias SiwaServer.Billing.{Notice, WebhookQuarantine}
   alias SiwaServerWeb.ErrorJSON
 
   def notice(conn, _params) do
+    raw_body = conn.private[:raw_body]
+    headers = get_req_header(conn, "stripe-signature")
+
     signed =
       Notice.verify(
-        conn.private[:raw_body],
-        get_req_header(conn, "stripe-signature"),
+        raw_body,
+        headers,
         conn.assigns.stripe.webhook_secret,
         System.os_time(:second)
       )
@@ -26,6 +29,8 @@ defmodule SiwaServerWeb.StripeWebhookController do
         json(conn, %{"code" => "notice_received"})
 
       :error ->
+        _ = WebhookQuarantine.quarantine("stripe", raw_body, headers)
+
         conn
         |> put_status(:bad_request)
         |> json(

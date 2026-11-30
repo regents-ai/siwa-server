@@ -16,7 +16,7 @@ defmodule SiwaServer.Billing.SweepWorker do
 
   import Ecto.Query
 
-  alias SiwaServer.Billing.{Period, ReportWorker}
+  alias SiwaServer.Billing.{Period, ReportWorker, WebhookQuarantine}
   alias SiwaServer.{Config, Repo}
 
   # Stripe sends a notice again for three days at most; its record is kept well past that.
@@ -25,6 +25,7 @@ defmodule SiwaServer.Billing.SweepWorker do
   @impl Oban.Worker
   def perform(%Oban.Job{}) do
     forget_old_notices()
+    WebhookQuarantine.prune()
 
     case Config.stripe() do
       {:ok, _stripe} ->

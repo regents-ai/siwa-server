@@ -17,6 +17,8 @@ defmodule SiwaServer.Billing.Notice do
   alias SiwaServer.Repo
 
   @tolerance_seconds 300
+  @max_signature_header_bytes 1_024
+  @hex_signature_regex ~r/\A[0-9a-fA-F]{64}\z/
 
   @kinds %{
     "checkout.session.completed" => "subscription",
@@ -41,6 +43,21 @@ defmodule SiwaServer.Billing.Notice do
   end
 
   def verify(_body, _headers, _secret, _now), do: :error
+
+  @doc "Whether `header` carries a syntactically valid Stripe timestamp and 64-hex `v1` signature."
+  @spec well_formed_signature?(term()) :: boolean()
+  def well_formed_signature?(header)
+      when is_binary(header) and byte_size(header) in 1..@max_signature_header_bytes do
+    case parse(header) do
+      {:ok, timestamp, signatures} when timestamp > 0 ->
+        Enum.any?(signatures, &Regex.match?(@hex_signature_regex, &1))
+
+      _malformed ->
+        false
+    end
+  end
+
+  def well_formed_signature?(_other), do: false
 
   @doc "The `v1` signature of `body` sent at `timestamp`."
   @spec signature(binary(), integer(), String.t()) :: String.t()
