@@ -49,7 +49,7 @@ COPY --from=build --chown=nobody:root /app/_build/prod/rel/siwa_server ./
 
 USER nobody
 
-# Fail the image build immediately if the runtime OpenSSL loses native FIPS 204 ML-DSA-65.
-RUN /app/bin/siwa_server eval 'SiwaServer.Release.verify_pqc_runtime!()'
+# Fail the image build immediately if the bundled ERTS + OpenSSL 3.5+ NIF loses native FIPS 204 ML-DSA-65.
+RUN /app/erts-*/bin/erl -noshell -pa /app/lib/crypto-*/ebin -eval 'case lists:member(mldsa65, crypto:supports(public_keys)) of true -> io:format("mldsa65_runtime_ok~n"), halt(0); false -> halt(1) end.'
 
 CMD ["/app/bin/siwa_server", "start"]
