@@ -2,7 +2,7 @@ defmodule SiwaServer.MixProject do
   use Mix.Project
 
   @elixir_utils "https://github.com/regents-ai/elixir-utils.git"
-  @elixir_utils_ref "e40068b39e45cc344140695cfad97790bf4da31c"
+  @elixir_utils_ref "02a7a97f4a8d2fe66bf773043fb9b438176b8ed8"
 
   def project do
     [
