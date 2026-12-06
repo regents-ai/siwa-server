@@ -78,7 +78,15 @@ config :phoenix, :json_library, Jason
 
 # Any parameter whose name holds one of these is logged as [FILTERED]: keys, their
 # hashes, tokens and secrets never reach a log.
-config :phoenix, :filter_parameters, ["password", "secret", "token", "key", "hash"]
+config :phoenix, :filter_parameters, [
+  "password",
+  "secret",
+  "token",
+  "key",
+  "hash",
+  "receipt",
+  "signature"
+]
 
 # Import environment specific config. This must remain at the bottom
 # of this file so it overrides the configuration defined above.

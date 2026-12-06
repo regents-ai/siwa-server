@@ -29,12 +29,16 @@ defmodule SiwaServerWeb.HostedController do
            {503, "hosted_key_unreadable", "the stored hosted signing key cannot be opened"}}
 
         {:error, reason} ->
-          Logger.warning("hosted request refused site=#{site} reason=#{inspect(reason)}")
+          Logger.warning("hosted request refused site=#{site} reason=#{reason_code(reason)}")
 
           {:error, {422, "hosted_request_refused", "this hosted signing request is not allowed"}}
       end
     end
   end
+
+  defp reason_code(reason) when is_atom(reason), do: Atom.to_string(reason)
+  defp reason_code({code, _detail}) when is_atom(code), do: Atom.to_string(code)
+  defp reason_code(_reason), do: "refused"
 
   defp authorize(conn) do
     with [presented] <- get_req_header(conn, "authorization"),

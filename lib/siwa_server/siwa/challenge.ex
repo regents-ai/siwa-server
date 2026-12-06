@@ -68,15 +68,15 @@ defmodule SiwaServer.Siwa.Challenge do
       |> Ecto.Changeset.cast(params, fields, empty_values: [])
       |> validate_required(fields)
       |> validate_inclusion(:chain_id, Ethereum.wallet_chain_ids())
-      |> validate_format(:wallet_address, ~r/^0x[0-9a-fA-F]{40}$/)
+      |> validate_format(:wallet_address, ~r/\A0x[0-9a-fA-F]{40}\z/)
       |> validate_length(:audience, min: 1, max: 200, count: :bytes)
-      |> validate_format(:nonce, ~r/^[a-f0-9]{32}$/)
+      |> validate_format(:nonce, ~r/\A[a-f0-9]{32}\z/)
       |> validate_length(:message, min: 1, max: 2048, count: :bytes)
       |> validate_length(:signature,
         max: 2 + 2 * Siwa.WalletSignature.max_bytes(),
         count: :bytes
       )
-      |> validate_format(:signature, ~r/^0x(?:[0-9a-fA-F]{2})+$/)
+      |> validate_format(:signature, ~r/\A0x(?:[0-9a-fA-F]{2})+\z/)
       |> update_change(:wallet_address, &String.downcase/1)
 
     with [] <- Map.keys(params) -- Enum.map(fields, &Atom.to_string/1),

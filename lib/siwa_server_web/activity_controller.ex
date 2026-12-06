@@ -19,7 +19,7 @@ defmodule SiwaServerWeb.ActivityController do
 
   action_fallback SiwaServerWeb.FallbackController
 
-  @address ~r/^0x[0-9a-fA-F]{40}$/
+  @address ~r/\A0x[0-9a-fA-F]{40}\z/
 
   def read(conn, params) do
     with {:ok, reader} <- authorize(conn),

@@ -115,7 +115,7 @@ defmodule SiwaServer.HelloCard do
         )
 
         issued = Map.put(fields, "card", sign(seed, @card_typ, fields))
-        {:ok, maybe_attach_pq_card(issued, fields)}
+        maybe_attach_pq_card(issued, fields)
 
       :not_paired ->
         {:error, {404, "hello_card_not_paired", "the site says this agent is not paired there"}}
@@ -211,12 +211,16 @@ defmodule SiwaServer.HelloCard do
   defp maybe_attach_pq_card(issued, fields) do
     case Config.card_pq_keys() do
       [{pub, priv} | _rest] ->
-        if :mldsa65 in :crypto.supports(:public_keys),
-          do: Map.put(issued, "cardPq", sign_pq(pub, priv, @card_typ, fields)),
-          else: issued
+        if :mldsa65 in :crypto.supports(:public_keys) do
+          {:ok, Map.put(issued, "cardPq", sign_pq(pub, priv, @card_typ, fields))}
+        else
+          {:error,
+           {503, "pq_algorithm_unsupported",
+            "post-quantum card signing is configured but ML-DSA-65 is unavailable on this runtime"}}
+        end
 
       [] ->
-        issued
+        {:ok, issued}
     end
   end
 

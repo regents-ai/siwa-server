@@ -27,7 +27,8 @@ defmodule SiwaServerWeb.HelloCardController do
   def create(conn, _params) do
     with :ok <- HelloCard.configured(),
          {:ok, paired_on} <- paired_on(conn.body_params),
-         {:ok, subject} <- HttpVerifier.verify_own(signed_request(conn), paired_on),
+         {:ok, request} <- signed_request(conn),
+         {:ok, subject} <- HttpVerifier.verify_own(request, paired_on),
          {:ok, card} <- HelloCard.issue(subject, paired_on) do
       json(conn, %{"code" => "hello_card", "data" => card})
     end
@@ -48,15 +49,35 @@ defmodule SiwaServerWeb.HelloCardController do
        {400, "invalid_request", "the body must be {\"pairedOn\": \"<site>\"} and nothing else"}}
 
   defp signed_request(conn) do
-    headers = Map.new(conn.req_headers, fn {name, value} -> {String.downcase(name), value} end)
+    forwarded = Siwa.Contract.forwarded_headers()
 
-    %{
-      method: conn.method,
-      path: path(conn),
-      authority: Siwa.Contract.authority(conn),
-      headers: Map.take(headers, Siwa.Contract.forwarded_headers()),
-      body_digest: Siwa.RequestAuth.content_digest_for_body(conn.private.raw_body)
-    }
+    with {:ok, headers} <- unique_forwarded_headers(conn.req_headers, forwarded) do
+      {:ok,
+       %{
+         method: conn.method,
+         path: path(conn),
+         authority: Siwa.Contract.authority(conn),
+         headers: headers,
+         body_digest: Siwa.RequestAuth.content_digest_for_body(conn.private.raw_body)
+       }}
+    end
+  end
+
+  defp unique_forwarded_headers(req_headers, forwarded) do
+    Enum.reduce_while(req_headers, {:ok, %{}}, fn {name, value}, {:ok, acc} ->
+      key = String.downcase(name)
+
+      cond do
+        key not in forwarded ->
+          {:cont, {:ok, acc}}
+
+        Map.has_key?(acc, key) ->
+          {:halt, {:error, {400, "invalid_request", "duplicate signed request header: #{key}"}}}
+
+        true ->
+          {:cont, {:ok, Map.put(acc, key, value)}}
+      end
+    end)
   end
 
   defp path(%Plug.Conn{request_path: path, query_string: ""}), do: path

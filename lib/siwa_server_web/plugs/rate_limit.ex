@@ -25,7 +25,7 @@ defmodule SiwaServerWeb.Plugs.RateLimit do
   # new addresses does not buy a computer more requests. http-verify's caller is a
   # site's server, which speaks for all of that site's agents, so it has a far
   # higher ceiling of its own.
-  @address_keyed [:siwa_nonce, :siwa_verify, :siwa_register, :agent_book]
+  @address_keyed [:siwa_nonce, :siwa_verify, :siwa_register, :agent_book, :siwa_pq_enroll]
 
   def init(opts), do: opts
 
@@ -111,12 +111,18 @@ defmodule SiwaServerWeb.Plugs.RateLimit do
   defp agent_header(conn, name) do
     conn
     |> fetched_body_params()
-    |> case do
-      %{"headers" => headers} when is_map(headers) -> Map.get(headers, name)
-      _body -> nil
-    end
+    |> find_header(name)
     |> normalize_part()
   end
+
+  defp find_header(%{"headers" => headers}, name) when is_map(headers) do
+    Enum.find_value(headers, fn
+      {k, v} when is_binary(k) -> if String.downcase(k) == name, do: v
+      _other -> nil
+    end)
+  end
+
+  defp find_header(_body, _name), do: nil
 
   defp fetched_body_params(%Plug.Conn{body_params: %Plug.Conn.Unfetched{}}), do: %{}
   defp fetched_body_params(%Plug.Conn{body_params: body}), do: body

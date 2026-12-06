@@ -12,7 +12,7 @@ defmodule SiwaServer.Config do
   """
 
   @site_regex ~r/\A[a-z0-9][a-z0-9_-]{0,63}\z/
-  @key_regex ~r/^[A-Za-z0-9_-]{32,}$/
+  @key_regex ~r/\A[A-Za-z0-9_-]{32,}\z/
   # Labels of at most 63 characters; the last starts with a letter, so no host is a number.
   @origin_regex ~r/\Ahttps:\/\/(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)*[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?\z/
   @local_origin_regex ~r/\Ahttp:\/\/localhost:[1-9][0-9]{0,4}\z/

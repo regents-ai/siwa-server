@@ -1187,12 +1187,21 @@ def chain_id(key: dict) -> int:
     return key.get("chain_id", CHAINS["base"])
 
 
+AUDIENCE_NAME = re.compile(r"\A[a-z0-9][a-z0-9_-]{0,63}\Z")
+
+
+def safe_audience_name(audience: str) -> str:
+    if not isinstance(audience, str) or not AUDIENCE_NAME.match(audience):
+        raise SiwaError(f"invalid site audience name: {str(audience)[:64]}")
+    return audience
+
+
 def receipt_path(config: dict, audience: str) -> str:
-    return os.path.join(config["home"], "receipts", f"{audience}.json")
+    return os.path.join(config["home"], "receipts", f"{safe_audience_name(audience)}.json")
 
 
 def card_path(config: dict, audience: str) -> str:
-    return os.path.join(config["home"], "cards", f"{audience}.json")
+    return os.path.join(config["home"], "cards", f"{safe_audience_name(audience)}.json")
 
 
 def http_json(method: str, url: str, body: bytes | None = None, headers: dict | None = None) -> tuple[int, dict | str]:

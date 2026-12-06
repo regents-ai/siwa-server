@@ -1177,12 +1177,21 @@ function chainId(key) {
   return key.chain_id ?? CHAINS.base;
 }
 
+const AUDIENCE_NAME = /^[a-z0-9][a-z0-9_-]{0,63}$/;
+
+function safeAudienceName(audience) {
+  if (typeof audience !== "string" || !AUDIENCE_NAME.test(audience)) {
+    throw new SiwaError(`invalid site audience name: ${String(audience).slice(0, 64)}`);
+  }
+  return audience;
+}
+
 function receiptPath(config, audience) {
-  return join(config.home, "receipts", `${audience}.json`);
+  return join(config.home, "receipts", `${safeAudienceName(audience)}.json`);
 }
 
 function cardPath(config, audience) {
-  return join(config.home, "cards", `${audience}.json`);
+  return join(config.home, "cards", `${safeAudienceName(audience)}.json`);
 }
 
 async function httpJson(method, url, body, headers = {}) {
@@ -1780,12 +1789,32 @@ async function keyHelper(args) {
         return { error: `the key helper does not know ${request.op}` };
     }
   };
+  const MAX_HELPER_FRAME_BYTES = 65_536;
   const server = createSocketServer((connection) => {
     let received = "";
+    let handled = false;
     connection.on("data", (chunk) => {
+      if (handled) return;
       received += chunk;
+      if (Buffer.byteLength(received, "utf8") > MAX_HELPER_FRAME_BYTES) {
+        handled = true;
+        connection.end(`${JSON.stringify({ error: "key helper request too large" })}\n`);
+        return;
+      }
       if (!received.includes("\n")) return;
-      answer(JSON.parse(received.slice(0, received.indexOf("\n"))))
+      handled = true;
+      let request;
+      try {
+        request = JSON.parse(received.slice(0, received.indexOf("\n")));
+      } catch {
+        connection.end(`${JSON.stringify({ error: "invalid key helper request" })}\n`);
+        return;
+      }
+      if (!request || typeof request !== "object" || Array.isArray(request)) {
+        connection.end(`${JSON.stringify({ error: "invalid key helper request" })}\n`);
+        return;
+      }
+      answer(request)
         .catch((error) => ({ error: `the key helper could not sign: ${error.message}` }))
         .then((reply) => connection.end(`${JSON.stringify(reply)}\n`, () => reply.stopped && stop()));
     });

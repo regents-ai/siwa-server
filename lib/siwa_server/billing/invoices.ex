@@ -80,7 +80,7 @@ defmodule SiwaServer.Billing.Invoices do
       total_cents: invoice["total"],
       status: invoice["status"],
       hosted_url: invoice["hosted_invoice_url"],
-      agents: invoice |> agents_billed() |> Decimal.to_integer()
+      agents: invoice |> agents_billed() |> Decimal.round(0, :floor) |> Decimal.to_integer()
     }
   end
 
@@ -89,12 +89,24 @@ defmodule SiwaServer.Billing.Invoices do
   is a line of its own with no unit amount, and is left out.
   """
   @spec agents_billed(map()) :: Decimal.t()
-  def agents_billed(%{"lines" => %{"data" => lines}}) do
+  def agents_billed(%{"lines" => %{"data" => lines}}) when is_list(lines) do
     lines
     |> Enum.reject(&is_nil(&1["pricing"]["unit_amount_decimal"]))
-    |> Enum.map(&Decimal.new(&1["quantity_decimal"]))
+    |> Enum.map(&parse_quantity(&1["quantity_decimal"]))
     |> Enum.reduce(Decimal.new(0), &Decimal.add/2)
   end
+
+  def agents_billed(_invoice), do: Decimal.new(0)
+
+  defp parse_quantity(value) when is_binary(value) do
+    case Decimal.parse(value) do
+      {decimal, ""} -> decimal
+      _invalid -> Decimal.new(0)
+    end
+  end
+
+  defp parse_quantity(value) when is_integer(value), do: Decimal.new(value)
+  defp parse_quantity(_value), do: Decimal.new(0)
 
   @doc "Ties a period's draft invoice to it and queues the period's final report."
   @spec drafted(String.t()) :: {:ok, atom()} | Stripe.error()

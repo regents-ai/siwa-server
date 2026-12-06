@@ -56,7 +56,7 @@ defmodule SiwaServer.Ethereum do
 
   defp lookup_reason(:rpc_request_timed_out, _chain_id), do: "rpc request timed out"
   defp lookup_reason(:invalid_rpc_response, _chain_id), do: "invalid rpc response"
-  defp lookup_reason({:rpc_error, message}, _chain_id) when is_binary(message), do: message
+  defp lookup_reason({:rpc_error, _message}, _chain_id), do: "rpc provider error"
   defp lookup_reason(_reason, _chain_id), do: "rpc request failed"
 
   @spec json_rpc(String.t(), String.t(), list()) :: {:ok, map() | nil} | {:error, String.t()}
@@ -88,8 +88,11 @@ defmodule SiwaServer.Ethereum do
 
   defp map_ethereum_result({:ok, value}), do: {:ok, value}
 
-  defp map_ethereum_result({:error, {:rpc_error, message}}) when is_binary(message),
-    do: {:error, message}
+  defp map_ethereum_result({:error, {:rpc_error, message}}) when is_binary(message) do
+    if execution_reverted?(message),
+      do: {:error, "execution reverted"},
+      else: {:error, "rpc provider error"}
+  end
 
   defp map_ethereum_result({:error, :invalid_address}), do: {:error, "invalid address"}
   defp map_ethereum_result({:error, :rpc_url_required}), do: {:error, "rpc url is required"}
@@ -99,4 +102,9 @@ defmodule SiwaServer.Ethereum do
 
   defp map_ethereum_result({:error, :invalid_rpc_response}), do: {:error, "invalid rpc response"}
   defp map_ethereum_result({:error, _reason}), do: {:error, "rpc request failed"}
+
+  defp execution_reverted?(message) do
+    lower = String.downcase(message)
+    String.contains?(lower, "execution reverted") or String.contains?(lower, "vm execution error")
+  end
 end

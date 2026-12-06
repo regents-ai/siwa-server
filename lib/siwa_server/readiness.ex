@@ -117,7 +117,7 @@ defmodule SiwaServer.Readiness do
   defp database_check do
     case Repo.query("select 1", [], timeout: 1_000) do
       {:ok, _result} -> :ok
-      {:error, error} -> {:error, "database query failed: #{Exception.message(error)}"}
+      {:error, error} -> {:error, "database query failed (#{inspect(error.__struct__)})"}
     end
   end
 
@@ -150,11 +150,11 @@ defmodule SiwaServer.Readiness do
       {:error, :hosted_key_unreadable} ->
         {:error, "KEYSTORE_PASSWORD does not open the stored hosted keys"}
 
-      {:error, %DBConnection.ConnectionError{} = error} ->
-        {:error, "database connection failed: #{Exception.message(error)}"}
+      {:error, %DBConnection.ConnectionError{}} ->
+        {:error, "database connection failed"}
 
-      {:error, %Postgrex.Error{} = error} ->
-        {:error, "database query failed: #{Exception.message(error)}"}
+      {:error, %Postgrex.Error{}} ->
+        {:error, "database query failed"}
     end
   end
 
@@ -189,11 +189,15 @@ defmodule SiwaServer.Readiness do
       else: {:error, "#{env_name} returned chain id #{chain_id}, expected #{expected_hex}"}
   end
 
-  defp chain_id_answer({:ok, other}, env_name, _expected_hex),
-    do: {:error, "#{env_name} returned an invalid chain id: #{inspect(other)}"}
+  defp chain_id_answer({:ok, _other}, env_name, _expected_hex),
+    do: {:error, "#{env_name} returned an invalid chain id"}
 
   defp chain_id_answer({:error, reason}, env_name, _expected_hex),
-    do: {:error, "#{env_name} chain id probe failed: #{inspect(reason)}"}
+    do: {:error, "#{env_name} chain id probe failed (#{reason_code(reason)})"}
+
+  defp reason_code(reason) when is_atom(reason), do: Atom.to_string(reason)
+  defp reason_code({code, _detail}) when is_atom(code), do: Atom.to_string(code)
+  defp reason_code(_reason), do: "rpc_failed"
 
   defp log_failures(failures) do
     for {check, reason} <- failures do

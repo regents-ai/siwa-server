@@ -296,12 +296,12 @@ defmodule SiwaServer.AgentRegistration do
       {%{image: nil}, @types}
       |> cast(params, fields, empty_values: [])
       |> validate_required(fields -- [:image])
-      |> validate_format(:wallet_address, ~r/^0x[0-9a-fA-F]{40}$/)
+      |> validate_format(:wallet_address, ~r/\A0x[0-9a-fA-F]{40}\z/)
       |> validate_length(:name, max: 100)
       |> validate_length(:description, max: 1_000)
       |> validate_length(:image, max: 500)
       |> validate_format(:image, ~r{\Ahttps://\S+\z})
-      |> validate_format(:tx_hash, ~r/^0x[0-9a-fA-F]{64}$/)
+      |> validate_format(:tx_hash, ~r/\A0x[0-9a-fA-F]{64}\z/)
 
     with [] <- Map.keys(params) -- Enum.map(fields, &Atom.to_string/1),
          {:ok, request} <- apply_action(changeset, :cast),
@@ -479,7 +479,7 @@ defmodule SiwaServer.AgentRegistration do
   # uint256 in decimal without leading zeros; 77 digits stay below 2^256.
   defp link_request(params, fields) do
     with {token_id, challenge_params} when is_binary(token_id) <- Map.pop(params, "token_id"),
-         true <- Regex.match?(~r/^(0|[1-9][0-9]{0,76})$/, token_id),
+         true <- Regex.match?(~r/\A(0|[1-9][0-9]{0,76})\z/, token_id),
          {:ok, request} <- Challenge.cast(challenge_params, fields) do
       {:ok, Map.put(request, :token_id, token_id)}
     else

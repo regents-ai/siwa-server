@@ -172,7 +172,7 @@ defmodule SiwaServer.Siwa.HttpVerifier do
            audience,
            [SiwaServerWeb.Endpoint.url()],
            Map.keys(Config.wallet_origins()),
-           &ReplayStore.consume/2
+           &consume_keyless/2
          ) do
       {:ok, verified} -> {:ok, subject(verified.claims)}
       error -> refusal(error)
@@ -339,9 +339,7 @@ defmodule SiwaServer.Siwa.HttpVerifier do
   end
 
   defp unrecorded(site, error) do
-    Logger.error(
-      "keyed check not recorded site=#{site.id} #{Exception.format_banner(:error, error)}"
-    )
+    Logger.error("keyed check not recorded site=#{site.id} error=#{inspect(error.__struct__)}")
 
     {:error,
      {503, "verification_unavailable",
