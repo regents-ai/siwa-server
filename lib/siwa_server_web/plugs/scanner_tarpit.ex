@@ -25,9 +25,9 @@ defmodule SiwaServerWeb.Plugs.ScannerTarpit do
 
   @table __MODULE__
   @window_seconds 60
-  @strike_threshold 24
+  @heavy_threshold 6
+  @status_threshold 90
   @ban_seconds 120
-  @heavy_strike 4
 
   @behind_fly_proxy Application.compile_env!(:siwa_server, :behind_fly_proxy)
 
@@ -64,7 +64,8 @@ defmodule SiwaServerWeb.Plugs.ScannerTarpit do
 
       :ets.select_delete(@table, [
         {{{:ban, :_}, :"$1"}, [{:"=<", :"$1", now}], [true]},
-        {{{:strike, :_, :_}, :_, :"$1"}, [{:"=<", :"$1", now}], [true]}
+        {{{:heavy, :_, :_}, :_, :"$1"}, [{:"=<", :"$1", now}], [true]},
+        {{{:status, :_, :_}, :_, :"$1"}, [{:"=<", :"$1", now}], [true]}
       ])
 
       schedule_cleanup()
@@ -135,7 +136,7 @@ defmodule SiwaServerWeb.Plugs.ScannerTarpit do
   end
 
   defp handle_heavy_strike(conn, key, now, ban_reason, refuse_reason, refuse_fun) do
-    if add_strikes(key, @heavy_strike, now) >= @strike_threshold do
+    if add_strike(:heavy, key, now) >= @heavy_threshold do
       ban(key, now)
       emit_blocked(ban_reason)
       reject_429(conn, @ban_seconds)
@@ -147,7 +148,7 @@ defmodule SiwaServerWeb.Plugs.ScannerTarpit do
 
   defp record_response_strike(%{status: status} = conn, key) when status in [400, 401, 404] do
     now = System.monotonic_time(:second)
-    if add_strikes(key, 1, now) >= @strike_threshold, do: ban(key, now)
+    if add_strike(:status, key, now) >= @status_threshold, do: ban(key, now)
     conn
   end
 
@@ -176,15 +177,15 @@ defmodule SiwaServerWeb.Plugs.ScannerTarpit do
     end
   end
 
-  defp add_strikes(key, amount, now) do
+  defp add_strike(kind, key, now) do
     bucket = Integer.floor_div(now, @window_seconds)
     expires_at = now + @window_seconds * 2
 
     :ets.update_counter(
       @table,
-      {:strike, key, bucket},
-      {2, amount},
-      {{:strike, key, bucket}, 0, expires_at}
+      {kind, key, bucket},
+      {2, 1},
+      {{kind, key, bucket}, 0, expires_at}
     )
   end
 
