@@ -14,6 +14,7 @@ defmodule SiwaServer.Application do
     children =
       [
         SiwaServerWeb.Telemetry,
+        SiwaServerWeb.Plugs.ScannerTarpit,
         SiwaServer.Repo,
         {Oban, Application.fetch_env!(:siwa_server, Oban)},
         {Finch, name: SiwaServer.Finch},

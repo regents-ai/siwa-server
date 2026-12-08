@@ -42,6 +42,12 @@ defmodule SiwaServerWeb.Telemetry do
         tag_values: &route_tag_values/1,
         description: "The total number of HTTP requests that raised an exception"
       ),
+      counter("siwa_server.scanner_tarpit.blocked.total",
+        event_name: [:siwa_server, :scanner_tarpit, :blocked],
+        measurement: fn _measurements, _metadata -> 1 end,
+        tags: [:reason],
+        description: "Requests refused or shed by the ETS edge scanner tarpit"
+      ),
       distribution("siwa_server.phoenix.request.duration.seconds",
         event_name: [:phoenix, :router_dispatch, :stop],
         measurement: :duration,
