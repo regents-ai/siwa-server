@@ -170,15 +170,14 @@ config :siwa_server, :stripe,
   portal_origins: SiwaServer.Config.portal_origins!(env_value.("SIWA_PORTAL_ORIGINS", nil))
 
 if prod? do
-  database_url =
-    required_env.("DATABASE_URL")
-
   maybe_ipv6 = if env_boolean.("ECTO_IPV6", false), do: [:inet6], else: []
 
   database_config =
     if System.get_env("SIWA_RELEASE_COMMAND") == "migrate" do
-      SiwaServer.DatabaseConfig.release_config!(database_url, maybe_ipv6)
+      migration_url = env_value.("MIGRATION_DATABASE_URL", nil) || required_env.("DATABASE_URL")
+      SiwaServer.DatabaseConfig.release_config!(migration_url, maybe_ipv6)
     else
+      database_url = required_env.("DATABASE_URL")
       SiwaServer.DatabaseConfig.runtime_config!(database_url, maybe_ipv6)
     end
 
