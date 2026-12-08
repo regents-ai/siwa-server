@@ -21,6 +21,9 @@ defmodule SiwaServer.Readiness do
   alias SiwaServer.{Config, HostedRequests, Repo}
 
   @keep_ms 30_000
+  @keep_failure_ms 2_000
+  @rpc_timeout_ms 2_000
+  @rpc_stream_timeout_ms 5_000
 
   def start_link(opts), do: GenServer.start_link(__MODULE__, opts, name: __MODULE__)
 
@@ -54,7 +57,7 @@ defmodule SiwaServer.Readiness do
           {key, rpc_chain_id_check(env_name, url, expected_hex)}
         end,
         max_concurrency: length(rpc_probes),
-        timeout: 2_500,
+        timeout: @rpc_stream_timeout_ms,
         on_timeout: :kill_task
       )
       |> Enum.zip_with(rpc_probes, fn
@@ -95,24 +98,27 @@ defmodule SiwaServer.Readiness do
   def handle_call(:answer, _from, kept) do
     now = System.monotonic_time(:millisecond)
 
-    case kept do
-      {checked_at, readiness} when now - checked_at < @keep_ms ->
-        {:reply, {:ok, readiness}, kept}
+    if fresh?(kept, now) do
+      {_checked_at, readiness} = kept
+      {:reply, {:ok, readiness}, kept}
+    else
+      SiwaServer.TaskSupervisor
+      |> Task.Supervisor.async_nolink(__MODULE__, :check, [])
+      |> Task.yield(:infinity)
+      |> case do
+        {:ok, readiness} ->
+          log_failures(readiness.failures)
+          {:reply, {:ok, readiness}, {System.monotonic_time(:millisecond), readiness}}
 
-      _stale ->
-        SiwaServer.TaskSupervisor
-        |> Task.Supervisor.async_nolink(__MODULE__, :check, [])
-        |> Task.yield(:infinity)
-        |> case do
-          {:ok, readiness} ->
-            log_failures(readiness.failures)
-            {:reply, {:ok, readiness}, {System.monotonic_time(:millisecond), readiness}}
-
-          {:exit, reason} ->
-            {:reply, {:exit, reason}, kept}
-        end
+        {:exit, reason} ->
+          {:reply, {:exit, reason}, kept}
+      end
     end
   end
+
+  defp fresh?({checked_at, %{ready: true}}, now), do: now - checked_at < @keep_ms
+  defp fresh?({checked_at, %{ready: false}}, now), do: now - checked_at < @keep_failure_ms
+  defp fresh?(_kept, _now), do: false
 
   defp database_check do
     case Repo.query("select 1", [], timeout: 1_000) do
@@ -172,16 +178,30 @@ defmodule SiwaServer.Readiness do
   end
 
   # Only an http(s) url with a host is probed: the HTTP client raises on any other.
+  # Retry once on transient transport/timeout blips (e.g. an idle upstream socket
+  # closed by Cloudflare/Alchemy) so a single hiccup does not flip /readyz to 503.
   defp rpc_chain_id_check(env_name, url, expected_hex) do
     with :ok <- rpc_url_check(env_name, url) do
       url
-      |> Ethereum.json_rpc("eth_chainId", [],
-        timeout_ms: 1_000,
-        finch: SiwaServer.Finch
-      )
+      |> probe_chain_id_once()
+      |> maybe_retry_chain_id(url)
       |> chain_id_answer(env_name, expected_hex)
     end
   end
+
+  defp probe_chain_id_once(url) do
+    Ethereum.json_rpc(url, "eth_chainId", [],
+      timeout_ms: @rpc_timeout_ms,
+      finch: SiwaServer.Finch
+    )
+  end
+
+  defp maybe_retry_chain_id({:error, reason}, url)
+       when reason in [:rpc_request_timed_out, :rpc_request_failed] do
+    probe_chain_id_once(url)
+  end
+
+  defp maybe_retry_chain_id(result, _url), do: result
 
   defp chain_id_answer({:ok, chain_id}, env_name, expected_hex) when is_binary(chain_id) do
     if String.downcase(chain_id) == expected_hex,

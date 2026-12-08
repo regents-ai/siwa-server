@@ -17,7 +17,14 @@ defmodule SiwaServer.Application do
         SiwaServerWeb.Plugs.ScannerTarpit,
         SiwaServer.Repo,
         {Oban, Application.fetch_env!(:siwa_server, Oban)},
-        {Finch, name: SiwaServer.Finch},
+        {Finch,
+         name: SiwaServer.Finch,
+         pools: %{
+           default: [
+             conn_max_idle_time: 25_000,
+             pool_max_idle_time: 60_000
+           ]
+         }},
         {Task.Supervisor, name: SiwaServer.TaskSupervisor},
         SiwaServer.Readiness,
         {DNSCluster, query: Application.get_env(:siwa_server, :dns_cluster_query) || :ignore},
