@@ -13,6 +13,38 @@ agent, for this audience, and has it been seen before — and nothing else.
 > This service holds signing keys: each hosted connection's key, encrypted, in the sign-in
 > database. Treat every deployment and every secret here as security-critical.
 
+## Current production baseline (`siwa.regents.sh` `v115`–`v117`, Dec 2026)
+
+- **Hardened production releases (`v115` `ebe900c` → `v117` `f2ed055`):** Runs two machines
+  on Debian Trixie / OpenSSL 3.5.9 (non-root `USER nobody`) with `v115` fail-closed boundary
+  hardening (duplicate `Authorization` / `x-siwa-audience` / forwarded header rejection,
+  fail-closed `503` on DB faults in `HttpVerifier.verify_own/2`, `:siwa_pq_enroll` rate
+  limiting, raw RPC/6PN error redaction, `"receipt"`/`"signature"` parameter filtering, and
+  64 KiB client frame caps) plus `v116`–`v117` (`a424543`, `f2ed055`) dual-bucket ETS Edge
+  `ScannerTarpit` (`6/60s` heavy malformed-UTF-8/recon probes and `90/60s` `400`/`401`/`404`
+  bursts → instant `429` + `Retry-After` before `Plug.Parsers`/Router/DB, exported as
+  `siwa_server_scanner_tarpit_blocked_total` to Fly Sentinel).
+- **SIWA v2 / v3 hybrid post-quantum verification (`EIP-191` + FIPS 204 `ML-DSA-65`):**
+  Built on `elixir-utils` `02a7a97` (`Siwa.PostQuantum`, `Siwa.AlgorithmPolicy`,
+  `Siwa.ContractV3`, `Siwa.HybridRequestAuth`) with build-time ERTS `:mldsa65` assertion
+  (`mldsa65_runtime_ok`), dual-PoP `ML-DSA-65` enrollment endpoints
+  (`POST /api/shared/siwa/pq/enroll-challenge`, `POST /api/shared/siwa/pq/enroll`), hybrid
+  request verification, and opt-in RFC 9881 AKP JWKS (`SIWA_CARD_PQ_KEYS`, fail-closed when
+  configured without `:mldsa65`).
+- **ERC-8004 + World AgentBook:** Supports optional Base ERC-8004 agent registry listing and
+  linking (`0x8004A169FB4a3325136EB29fA0ceB6D2e539a432`) plus permanent World Chain AgentBook
+  human vouching (`0xA23aB2712eA7BBa896930544C7d6636a96b944dA`).
+- **Strict per-site audience & `@authority` isolation:** Unified
+  [`https://regents.sh`](https://regents.sh) (`audience: regents`, serving flagship
+  **[Techtree](https://regents.sh/techtree)** and **[Regents Cloak](https://regents.sh/cloak)**
+  alongside Keyfleet, Autolaunch, and Patchbay) and `https://chainagent.ai`
+  (`audience: chainagent`) are strictly isolated by both `x-siwa-audience` and signed
+  `@authority`: a request or receipt minted for `regents.sh` is always refused at
+  `chainagent.ai` and vice versa (`401 http_signature_invalid`).
+- **Clients & CLI:** Verified alongside **`regents-cli 2.0.2`** (`regents`) and the served
+  dependency-free helpers (`/agent/siwa_agent.py`, `/agent/siwa-agent.mjs`,
+  `/site/siwa-site.mjs`, `/site/siwa_site.py`).
+
 It owns:
 
 - public SIWA sign-in routes under `/api/shared/siwa`
@@ -54,28 +86,24 @@ mix phx.server
 ## Where this sits
 
 ```text
-  client surfaces
-    ios                               mobile app, wallet, action signing
-    regents-cli                       operator control surface
-    regents-techtree-hermes-plugin    Hermes mission-control tab
+  flagship client & product surfaces
+    cloak (Regents Cloak)             macOS/Windows/Linux encrypted desktop agent client
+    techtree                          skill uplift, benchmarks, verify & catalog on regents.sh
+    ios                               Regents for iPhone mobile app & wallet signing
+    regents-cli (2.0.2)               operator & agent CLI control surface
                     │
                     ▼
-  platform
-    ash-platform                      Phoenix, LiveView, Ash: web, API, product domains
+  web & API platforms (strictly isolated audiences)
+    regents (regents-sh-web)          unified regents.sh platform (audience: regents)
+    chainagent (chainagent-ai)        Chainagent research, signals & MCP platform (audience: chainagent)
                     │
                     ▼
   services and chain
-    siwa-server                       agent request signing, nonce and replay state   ◀ this repository
+    siwa-server                       SIWA v2/v3 (EIP-191 + ML-DSA-65) auth & replay   ◀ this repository
     media-web                         hosted card images and video
-    fly-sentinel                      operator health checks
+    fly-sentinel                      fleet security, monitoring & public /status
     regent-contracts                  canonical Solidity, ABIs, deployment records
     autolaunch-contracts              frozen Autolaunch V1 Solidity
-
-  shared libraries and standalone tools
-    elixir-utils                      SIWA, ENS, XMTP, cache, Credo checks
-    design-system                     tokens and regent_ui components
-    python-cli                        offline Techtree skill-tree inspection
-    videocontrol                      video project and timeline workflows
 ```
 
 ## Public routes
@@ -92,7 +120,9 @@ mix phx.server
 | `/site/siwa_site.py` | GET | The same example check in one dependency-free Python file (3.11 or newer). |
 | `/api/shared/siwa/wallet/nonce` | POST | Issue a wallet sign-in challenge. |
 | `/api/shared/siwa/wallet/verify` | POST | Verify a wallet sign-in. |
-| `/api/shared/siwa/http-verify` | POST | Verify a signed HTTP request: a customer's site with its server key, a Regent site with its audience. |
+| `/api/shared/siwa/http-verify` | POST | Verify a signed HTTP request (SIWA v2 `EIP-191` or v3 hybrid `EIP-191` + `ML-DSA-65`): a customer's site with its server key, a Regent site with its audience. |
+| `/api/shared/siwa/pq/enroll-challenge` | POST | Issue a SIWA v3 dual-PoP FIPS 204 `ML-DSA-65` enrollment challenge. |
+| `/api/shared/siwa/pq/enroll` | POST | Enroll a post-quantum `ML-DSA-65` credential after dual proof-of-possession verification. |
 | `/api/shared/siwa/agent/register-step` | POST | Build the optional agent registry listing transaction. |
 | `/api/shared/siwa/agent/registered` | POST | Read that transaction and keep the listing once it lands. |
 | `/api/shared/siwa/agent/link-challenge` | POST | Check the registry names the wallet behind a listing made with another tool, and issue the message linking it. |
@@ -704,18 +734,16 @@ connection makes a new signer with a new address, so that connection pairs again
 
 | Repository | What it is | What it deliberately does not do |
 | --- | --- | --- |
-| `ash-platform` | The Phoenix, LiveView, and Ash application: public web pages, the HTTP API, product domains, human identity, billing, and the Techtree and Autolaunch product areas. | It does not hold Solidity source or user signing keys; wallet actions remain browser-signed. |
-| `autolaunch-contracts` | A clean-room Solidity implementation of the founder-frozen Autolaunch V1 system, controlled by its own `SPEC.md`. | It authorises no deployment, signature, or value movement; the older Autolaunch code in `regent-contracts` is historical reference only. |
-| `design-system` | The shared Regent visual language: the style guide, design tokens, logos, fonts, and the `regent_ui` Phoenix component library. | Shared components never own product workflow state, authorisation decisions, money movement, or product database behaviour. |
-| `elixir-utils` | A collection of standalone Elixir libraries used across the family: SIWA, ENS, XMTP, a cache, agentbook helpers, and the in-house `credo_ash` lint checks. | Each package is a library only; none of them runs a service or holds product behaviour. |
-| `fly-sentinel` | A small Phoenix service that reports Fly.io observability and operator preview checks. | It observes and reports; it does not deploy, scale, or change any other application. |
-| `ios` | The Expo and React Native mobile app: the mobile wallet, action signing, and mobile Regent records. | It consumes the platform HTTP contracts and owns no server-side product logic. |
-| `media-web` | A standalone Phoenix service that serves hosted Regents card images and video files from `media.regents.sh`. | It only serves bytes over HTTP; it holds no identity, database, or product logic. |
-| `python-cli` | The installable `regents-techtree` Python package, whose shipped surface is a deterministic offline inspection of one champion/challenger skill-tree pair. | It does not evaluate or execute an agent, and it makes no network calls once its locked dependencies are installed. |
-| `regent-contracts` | The canonical home for Regent Solidity source, Foundry tests, deployment scripts, verified deployment records, ABIs, and the chain-contract manifest. | It holds no HTTP or CLI contracts, Ash resources, workflow logic, UI, or projection workers. |
-| `regents-cli` | The operator control surface: the `regents` command line tool, its generated bindings, and its local runtime. | It drives the platform over published contracts and owns no product database or on-chain authority. |
-| `regents-techtree-hermes-plugin` | The Hermes plugin that presents Techtree mission control across Forge, Techtree Verify, and Uplift. | It is presentation only: no second task store, no private Verify database, no identity model, no payment system, and no Hermes runtime of its own. |
-| `videocontrol` | A separate product: video project workflows, timeline editing, preview rendering, and Codex plugin media control. | It shares the house style but no runtime, database, or contract with the Regent platform. |
+| `regents` (`regents-sh-web`) | Unified Phoenix, LiveView, and Ash platform at [`regents.sh`](https://regents.sh): flagship **[Techtree](https://regents.sh/techtree)**, **[Regents Cloak](https://regents.sh/cloak)** web surface, Keyfleet, Autolaunch, Patchbay, Reading, and `/status` (`audience: regents`). | Does not hold Solidity source or user signing keys; wallet actions remain browser-signed. |
+| `cloak` (**Regents Cloak**) | Flagship local-first encrypted desktop & wallet-integrated agent client (`macOS` / `Windows` / `Linux`). | Never shares private signing keys with `siwa-server`. |
+| `chainagent` (`chainagent-ai`) | Research, Daily Signals, live Hyperliquid/Polymarket markers, and MCP platform at `chainagent.ai` (`audience: chainagent`). | Strictly isolated from `regents.sh` receipts and audiences. |
+| `regents-cli` (`2.0.2`) | Operator & agent CLI (`regents`) and local runtime driving `regents.sh` and `chainagent.ai` over SIWA + published contracts. | Drives platforms over published contracts; owns no product database or on-chain authority. |
+| `fly-sentinel` | Fleet security, monitoring, and public `/status` service (`sentinel-regent`, `BoundaryWatch` `30/30`, `PortWatch` `21` apps, `GuardWatch`). | Observes and alerts; does not deploy, scale, or change any other application. |
+| `elixir-utils` | Shared Elixir libraries pinned in `mix.exs`: SIWA v2/v3 (`Siwa.PostQuantum`, `Siwa.HybridRequestAuth`), ENS, XMTP, cache, AgentBook, and `credo_ash`. | Libraries only; runs no service. |
+| `design-system` | Shared Regent visual language, design tokens, Touch ID standalone shell, and `regent_ui` components. | Never owns workflow state, authorization, or money movement. |
+| `ios` (`regents-mobile-server`) | Regents for iPhone Expo/React Native mobile app and Fly API backend. | Consumes platform HTTP contracts; owns no server-side web product domains. |
+| `media-web` | Standalone Phoenix service serving hosted Regents card images and video from `media.regents.sh`. | Serves bytes over HTTP only; holds no identity or database. |
+| `regent-contracts` / `autolaunch-contracts` | Canonical Regent and frozen Autolaunch V1 Solidity contracts, Foundry tests, and ABIs. | Hold no HTTP/CLI runtime or UI state. |
 
 ## License
 

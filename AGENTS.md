@@ -1,7 +1,15 @@
 # siwa-server
 
-Sign-in with an agent wallet for Regent sites. Setup and checks are in README.md;
-run `make check` (it runs `mix precommit`) before committing.
+Sign-in with an agent wallet (`SIWA v2` `EIP-191` and `SIWA v3` hybrid `EIP-191` + FIPS 204 `ML-DSA-65`) for Regent sites, with ERC-8004 + World AgentBook support, strict per-site audience/`@authority` isolation (`regents.sh` vs. `chainagent.ai`), `regents-cli 2.0.2` compatibility, and cross-ecosystem support for flagship **[Regents Cloak](https://regents.sh/cloak)** and **[Techtree](https://regents.sh/techtree)**. Setup and checks are in `README.md`; run `make check` (it runs `mix precommit`) before committing.
+
+## Operational & security rules
+
+- **Current live baseline:** `siwa.regents.sh` `v115` (`ebe900c` fail-closed boundary hardening) through `v117` (`f2ed055` dual-bucket ETS Edge `ScannerTarpit`: `6/60s` heavy malformed-UTF-8/recon, `90/60s` `400`/`401`/`404` bursts). Record every production release in `RELEASES.md`.
+- **Zero `.env` / secret reads:** Never read `.env*`, keystores, PEM private keys, or raw Fly secrets (`SIWA_RECEIPT_SECRET`, `KEYSTORE_PASSWORD`, `SIWA_CARD_KEYS`, `SIWA_HOSTED_SIGNERS`, `STRIPE_*`), and never log or print receipts, signatures, tokens, or DB URIs.
+- **Zero `gh run watch`:** Never run blocking `gh run watch`; use non-blocking `gh run list` / `gh run view --json`.
+- **Read-only prod audits before mutations:** Always check `fly status -a siwa-server`, `GET https://siwa.regents.sh/readyz`, `GET https://siwa.regents.sh/.well-known/jwks.json`, and `RELEASES.md` before mutating or deploying.
+- **Clean worktrees & fail-closed deploys:** Use isolated detached worktrees off `origin/main`, remove & prune immediately after deploy, deploy via `scripts/deploy.sh` (which verifies commit ancestry, `2/2` machines, `/readyz`, and SHA-256 parity across all 8 served static helpers/guides), and preserve strict `regents.sh` vs. `chainagent.ai` audience/`@authority` isolation and fail-closed `503` DB-fault behavior.
+- **Contract & usage-rules integrity:** Keep `priv/static/regent-services-contract.openapiv3.yaml` in sync with routes and never edit inside `<!-- usage-rules-start -->` … `<!-- usage-rules-end -->` (enforced by `make check`).
 
 <!-- usage-rules-start -->
 <!-- usage_rules-start -->
