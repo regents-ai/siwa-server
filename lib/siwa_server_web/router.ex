@@ -56,6 +56,7 @@ defmodule SiwaServerWeb.Router do
     get "/", DiscoveryController, :root
     get "/healthz", DiscoveryController, :healthz
     get "/readyz", DiscoveryController, :readyz
+    get "/stats/daily", DiscoveryController, :daily_stats
     get "/regent-services-contract.openapiv3.yaml", DiscoveryController, :services_contract
     get "/api/shared/siwa/audiences", DiscoveryController, :audiences
     get "/.well-known/jwks.json", HelloCardController, :jwks

@@ -27,6 +27,7 @@ defmodule SiwaServer.Application do
          }},
         {Task.Supervisor, name: SiwaServer.TaskSupervisor},
         SiwaServer.Readiness,
+        SiwaServer.DailyStats,
         {DNSCluster, query: Application.get_env(:siwa_server, :dns_cluster_query) || :ignore},
         {Phoenix.PubSub, name: SiwaServer.PubSub},
         SiwaServerWeb.Endpoint,

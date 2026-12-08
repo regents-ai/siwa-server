@@ -31,6 +31,12 @@ defmodule SiwaServerWeb.DiscoveryController do
     |> json(Map.take(readiness, [:ready]))
   end
 
+  def daily_stats(conn, _params) do
+    conn
+    |> put_resp_header("cache-control", "public, max-age=300")
+    |> json(SiwaServer.DailyStats.snapshot())
+  end
+
   # The path is a fixed application asset; nothing from the request reaches File.read!.
   # sobelow_skip ["Traversal.FileModule"]
   def services_contract(conn, _params) do

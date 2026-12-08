@@ -63,6 +63,18 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ReadinessResponse"
+  /stats/daily:
+    get:
+      operationId: siwaServerDailyStats
+      tags: [auth]
+      description: Public aggregate 90-day daily verified SIWA signed request and active wallet counts (strictly non-PII integers).
+      responses:
+        "200":
+          description: Aggregate daily SIWA activity rollup
+          content:
+            application/json:
+              schema:
+                type: object
   /regent-services-contract.openapiv3.yaml:
     get:
       operationId: regentServicesContractSource
