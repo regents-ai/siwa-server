@@ -14,6 +14,11 @@ defmodule SiwaServerWeb.Plugs.ScannerTarpit do
       `/wp-login.php`, etc.) add heavy strikes and fail closed immediately.
     * Repeated `400`/`401`/`404` responses accumulate strikes over a 60-second
       window; crossing the threshold places the IP in a 120-second tarpit.
+      Site-to-service routes (`http-verify`, `activity`, `hosted`, `control`,
+      and Stripe webhooks) are exempt from status-burst strikes because a site's
+      server speaks for all of its agents and users and already enforces its own
+      `SiwaServer.RateLimiter` allowances; heavy malformed-UTF-8 and recon-probe
+      checks still apply on every non-exempt route.
 
   Emits `[:siwa_server, :scanner_tarpit, :blocked]` telemetry counters scraped
   by Fly Sentinel.
@@ -130,6 +135,9 @@ defmodule SiwaServerWeb.Plugs.ScannerTarpit do
       recon_probe?(conn.request_path) ->
         handle_heavy_strike(conn, key, now, :recon_probe, :recon_probe_refused, &reject_404/1)
 
+      site_to_service_route?(conn) ->
+        conn
+
       true ->
         register_before_send(conn, &record_response_strike(&1, key))
     end
@@ -169,6 +177,48 @@ defmodule SiwaServerWeb.Plugs.ScannerTarpit do
 
   defp exempt_path?(path) when path in ["/healthz", "/readyz", "/.well-known/jwks.json"], do: true
   defp exempt_path?(_), do: false
+
+  defp site_to_service_route?(%Plug.Conn{method: method, path_info: path_info}),
+    do: site_to_service_route?(method, path_info)
+
+  defp site_to_service_route?("POST", ["api", "shared", "siwa", name])
+       when name in ["http-verify", "activity", "hosted"],
+       do: true
+
+  defp site_to_service_route?("POST", ["api", "stripe", "webhook"]), do: true
+  defp site_to_service_route?("POST", ["api", "control", "v1", "session"]), do: true
+  defp site_to_service_route?("GET", ["api", "control", "v1", "account"]), do: true
+
+  defp site_to_service_route?(method, ["api", "control", "v1", "customer"])
+       when method in ["POST", "PATCH"],
+       do: true
+
+  defp site_to_service_route?("PUT", ["api", "control", "v1", "cap"]), do: true
+  defp site_to_service_route?("GET", ["api", "control", "v1", "agents"]), do: true
+
+  defp site_to_service_route?(method, ["api", "control", "v1", "sites"])
+       when method in ["GET", "POST"],
+       do: true
+
+  defp site_to_service_route?(method, ["api", "control", "v1", "sites", _id])
+       when method in ["GET", "PATCH", "DELETE"],
+       do: true
+
+  defp site_to_service_route?("POST", ["api", "control", "v1", "sites", _id, "proof"]), do: true
+
+  defp site_to_service_route?(method, ["api", "control", "v1", "sites", _id, "keys"])
+       when method in ["GET", "POST"],
+       do: true
+
+  defp site_to_service_route?("DELETE", ["api", "control", "v1", "sites", _id, "keys", _key_id]),
+    do: true
+
+  defp site_to_service_route?("POST", ["api", "control", "v1", "billing", action])
+       when action in ["checkout", "portal"],
+       do: true
+
+  defp site_to_service_route?("GET", ["api", "control", "v1", "billing", "invoices"]), do: true
+  defp site_to_service_route?(_method, _path_info), do: false
 
   defp ban_remaining(key, now) do
     case :ets.lookup(@table, {:ban, key}) do
