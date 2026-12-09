@@ -89,12 +89,13 @@ whose problem it is.
 | --- | --- |
 | No signed headers at all (checked here, before asking the service) | `401 signature_required` |
 | A signed header sent twice, a query string, or a body (refused by the plug) | `401 duplicate_proof`, `unsupported_query` or `missing_signed_body` |
-| `400`, `401` or `409` about the agent's request: a bad or expired signature, a receipt for another site, a request used twice | `401` with the service's code and message |
-| `401 site_key_invalid`, `site_audience_mismatch`, `site_key_required` | `503 service_unavailable` |
+| `401` or `409` about the agent's request: a bad or expired signature, a receipt for another site, a request used twice | `401` with the service's code, message and hint |
+| `400` (malformed check sent by this site) | `503 service_unavailable` |
+| `401 site_key_invalid`, `site_audience_mismatch`, `site_key_required` (or any `site_*` code) | `503 service_unavailable` |
 | `402 billing_required`, `agent_cap_reached` | `503 service_unavailable` |
-| `403 site_not_verified` | `503 service_unavailable` |
-| `429 site_rate_limited` or `rate_limited` | `503 service_unavailable` |
-| `502 signature_lookup_failed`, `503 verification_unavailable` | `503 service_unavailable` |
+| `403 site_not_verified`, `wallet_audience_disabled` | `503 service_unavailable` |
+| `429 site_rate_limited` or `rate_limited` | `503 service_unavailable` (preserving `Retry-After`) |
+| `502 signature_lookup_failed`, `503 verification_unavailable` | `503 service_unavailable` (preserving `Retry-After`) |
 | Any answer without a verdict, such as a redirect, or the service unreachable | `503 service_unavailable` |
 
 The agent's own refusals carry a hint pointing to the agent guide, so it can sign again.
