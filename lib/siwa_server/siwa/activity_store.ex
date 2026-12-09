@@ -35,6 +35,11 @@ defmodule SiwaServer.Siwa.ActivityStore do
              SELECT set_config('synchronous_commit', 'off', true)
            ), seen AS (
              SELECT clock_timestamp() AT TIME ZONE 'UTC' AS at FROM commit_mode
+           ), remember_wallet AS (
+             INSERT INTO siwa_seen_wallets (wallet_address, first_seen_day)
+             SELECT $1, seen.at::date
+             FROM seen
+             ON CONFLICT (wallet_address) DO NOTHING
            )
            INSERT INTO siwa_agent_daily_activity
              (wallet_address, audience, day, accepted, leases, first_seen_at, last_seen_at)
@@ -81,23 +86,59 @@ defmodule SiwaServer.Siwa.ActivityStore do
     )
   end
 
-  def cleanup_expired(now, limit) do
+  @doc """
+  Snapshots every day currently present in `siwa_agent_daily_activity` into the
+  permanent `siwa_daily_stats` and `siwa_seen_wallets` tables. Uses `GREATEST`
+  so repeated runs and multi-batch deletes can never shrink a day's final count.
+  """
+  @spec rollup_stats() :: :ok | {:error, term()}
+  def rollup_stats do
     case Repo.query(
            """
-           DELETE FROM siwa_agent_daily_activity
-           WHERE (wallet_address, audience, day) IN (
-             SELECT wallet_address, audience, day
+           WITH rolled_days AS (
+             INSERT INTO siwa_daily_stats (day, verified_requests, active_wallets)
+             SELECT day,
+                    COALESCE(SUM(accepted), 0)::bigint,
+                    COUNT(DISTINCT wallet_address)::bigint
              FROM siwa_agent_daily_activity
-             WHERE day <= $1
-             ORDER BY day
-             LIMIT $2
+             GROUP BY day
+             ON CONFLICT (day) DO UPDATE
+             SET verified_requests = GREATEST(siwa_daily_stats.verified_requests, EXCLUDED.verified_requests),
+                 active_wallets = GREATEST(siwa_daily_stats.active_wallets, EXCLUDED.active_wallets)
            )
+           INSERT INTO siwa_seen_wallets (wallet_address, first_seen_day)
+           SELECT wallet_address, MIN(day)
+           FROM siwa_agent_daily_activity
+           GROUP BY wallet_address
+           ON CONFLICT (wallet_address) DO UPDATE
+           SET first_seen_day = LEAST(siwa_seen_wallets.first_seen_day, EXCLUDED.first_seen_day)
            """,
-           [kept_since(now), limit],
+           [],
            log: false
          ) do
-      {:ok, %{num_rows: count}} -> {:ok, count}
+      {:ok, _result} -> :ok
       {:error, reason} -> {:error, reason}
+    end
+  end
+
+  def cleanup_expired(now, limit) do
+    with :ok <- rollup_stats(),
+         {:ok, %{num_rows: count}} <-
+           Repo.query(
+             """
+             DELETE FROM siwa_agent_daily_activity
+             WHERE (wallet_address, audience, day) IN (
+               SELECT wallet_address, audience, day
+               FROM siwa_agent_daily_activity
+               WHERE day <= $1
+               ORDER BY day
+               LIMIT $2
+             )
+             """,
+             [kept_since(now), limit],
+             log: false
+           ) do
+      {:ok, count}
     end
   end
 

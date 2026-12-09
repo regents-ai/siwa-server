@@ -31,6 +31,9 @@ defmodule SiwaServerWeb.AgentRegistrationController do
 
       :error ->
         {:error, {404, "agent_profile_not_found", "no registered agent has this profile"}}
+
+      {:error, _refusal} = error ->
+        error
     end
   end
 end

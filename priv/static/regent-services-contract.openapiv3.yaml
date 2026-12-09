@@ -67,7 +67,7 @@ paths:
     get:
       operationId: siwaServerDailyStats
       tags: [auth]
-      description: Public aggregate 90-day daily verified SIWA signed request and active wallet counts (strictly non-PII integers).
+      description: Public aggregate 90-day daily verified SIWA signed request and active wallet counts with permanent all-time totals (strictly non-PII integers). Rate-limited per calling address.
       responses:
         "200":
           description: Aggregate daily SIWA activity rollup
@@ -75,6 +75,14 @@ paths:
             application/json:
               schema:
                 type: object
+        "429":
+          $ref: "#/components/responses/RateLimitError"
+        "503":
+          description: Daily statistics are temporarily unavailable (stats_unavailable)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
   /regent-services-contract.openapiv3.yaml:
     get:
       operationId: regentServicesContractSource
@@ -139,6 +147,12 @@ paths:
                 $ref: "#/components/schemas/ErrorEnvelope"
         "429":
           $ref: "#/components/responses/RateLimitError"
+        "503":
+          description: Sign-in service temporarily unavailable (service_unavailable)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
   /.well-known/jwks.json:
     get:
       operationId: readHelloCardKeys
@@ -310,6 +324,12 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorEnvelope"
+        "503":
+          description: Wallet verification temporarily unavailable (wallet_verification_unavailable)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
         "429":
           $ref: "#/components/responses/RateLimitError"
   /api/shared/siwa/wallet/verify:
@@ -381,6 +401,12 @@ paths:
                 $ref: "#/components/schemas/ErrorEnvelope"
         "502":
           description: Smart wallet signature lookup on the chain it signed in on failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "503":
+          description: Wallet verification temporarily unavailable (wallet_verification_unavailable)
           content:
             application/json:
               schema:
@@ -777,6 +803,12 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorEnvelope"
+        "503":
+          description: Sign-in service temporarily unavailable (service_unavailable)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
   /api/shared/siwa/agent/link-challenge:
     post:
       operationId: createAgentLinkChallenge
@@ -830,6 +862,12 @@ paths:
           $ref: "#/components/responses/RateLimitError"
         "502":
           description: Base could not be read
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "503":
+          description: Sign-in service temporarily unavailable (service_unavailable)
           content:
             application/json:
               schema:
@@ -905,6 +943,12 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorEnvelope"
+        "503":
+          description: Sign-in service temporarily unavailable (service_unavailable)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
   /api/shared/siwa/agent-book/challenge:
     post:
       operationId: createAgentBookChallenge
@@ -961,6 +1005,12 @@ paths:
                 $ref: "#/components/schemas/ErrorEnvelope"
         "429":
           $ref: "#/components/responses/RateLimitError"
+        "503":
+          description: Sign-in service temporarily unavailable (service_unavailable)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
   /api/shared/siwa/agent-book/accept:
     post:
       operationId: acceptAgentBookHuman
@@ -1024,6 +1074,12 @@ paths:
                 $ref: "#/components/schemas/ErrorEnvelope"
         "502":
           description: World's AgentBook, or a smart wallet's signature on the chain it signed on, could not be read
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "503":
+          description: Sign-in service temporarily unavailable (service_unavailable)
           content:
             application/json:
               schema:
@@ -1190,6 +1246,12 @@ paths:
                 $ref: "#/components/schemas/ErrorEnvelope"
         "429":
           $ref: "#/components/responses/RateLimitError"
+        "503":
+          description: Sign-in service temporarily unavailable (service_unavailable)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
   /api/control/v1/session:
     post:
       operationId: createControlSession

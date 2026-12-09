@@ -23,7 +23,11 @@ defmodule SiwaServerWeb.Help do
   """
   @spec hint(String.t(), Plug.Conn.t()) :: String.t()
   def hint(code, conn) do
-    context = %{audience: audience(conn), signer: signer(get_req_header(conn, "x-agent-signer"))}
+    context = %{
+      audience: audience(conn),
+      signer: signer(get_req_header(conn, "x-agent-signer")),
+      path: conn.path_info
+    }
 
     code |> steps(context) |> IO.iodata_to_binary()
   end
@@ -173,16 +177,37 @@ defmodule SiwaServerWeb.Help do
     ]
   end
 
+  defp steps("agent_registration_lookup_failed", _context) do
+    [
+      "The blockchain could not be read just now to check your registration on Base. ",
+      "If you already sent the registration transaction, do not send a second one: wait a ",
+      "minute, then report the same hash with `register-agent ... --tx-hash <hash>`. ",
+      "If it keeps happening, tell your person."
+    ]
+  end
+
   defp steps(code, _context)
-       when code in ~w(signature_lookup_failed agent_registration_lookup_failed agent_book_unavailable) do
+       when code in ~w(signature_lookup_failed agent_book_unavailable) do
     [
       "The blockchain could not be read just now to check your wallet. Wait a minute, then run ",
       "the command again. If it keeps happening, tell your person."
     ]
   end
 
+  defp steps("rate_limited", %{path: ["api", "shared", "siwa", "agent", "registered"]}) do
+    [
+      "Too many requests from you in a short time. Wait the seconds in Retry-After, then ",
+      "report the same transaction hash with `register-agent ... --tx-hash <hash>`; do not ",
+      "send a second transaction."
+    ]
+  end
+
   defp steps("rate_limited", _context) do
     "Too many requests from you in a short time. Wait the seconds in Retry-After, then run the command again."
+  end
+
+  defp steps("stats_unavailable", _context) do
+    "Daily statistics could not be read just now. Wait the seconds in Retry-After and try again."
   end
 
   defp steps("site_rate_limited", _context) do

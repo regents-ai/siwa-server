@@ -291,26 +291,48 @@ defmodule SiwaServer.Billing do
     current_period(customer)
   end
 
-  # The next period starts exactly where the last ended, so two machines opening
-  # it at once open the same one: the second insert meets the first's row in the
-  # rule that periods never overlap, waits for it, and does nothing.
+  # Advances forward from the customer's last ended period by whole calendar
+  # months to the provisional period containing `now`, so even after multiple
+  # quiet or missed months a single verification opens the current period on the
+  # first request instead of refusing once per missed month. Two machines opening
+  # it at once compute the exact same [starts_at, ends_at] and `on_conflict`
+  # deduplicates them.
   defp open_next(%Customer{kind: :paid} = customer) do
-    last =
-      Repo.one(
-        from p in Period,
-          where: p.customer_id == ^customer.id and p.ends_at <= fragment("now()"),
-          order_by: [desc: p.ends_at],
-          limit: 1,
-          select: p.ends_at
-      )
+    case Repo.one(
+           from p in Period,
+             where: p.customer_id == ^customer.id and p.ends_at <= fragment("now()"),
+             order_by: [desc: p.ends_at],
+             limit: 1,
+             select: {p.ends_at, fragment("now()")}
+         ) do
+      {last, now} ->
+        {starts_at, ends_at} = advance_period(last, now)
 
-    if last do
-      {:ok, _opened_or_already_open} =
-        customer
-        |> period(last, DateTime.shift(last, month: 1))
-        |> Repo.insert(on_conflict: :nothing)
+        {:ok, _opened_or_already_open} =
+          customer
+          |> period(starts_at, ends_at)
+          |> Repo.insert(on_conflict: :nothing)
 
-      current_period(customer)
+        current_period(customer)
+
+      nil ->
+        nil
+    end
+  end
+
+  defp advance_period(anchor, now) do
+    months_diff = max((now.year - anchor.year) * 12 + (now.month - anchor.month) - 1, 0)
+    advance_period_from(anchor, months_diff, now)
+  end
+
+  defp advance_period_from(anchor, offset, now) do
+    starts_at = DateTime.shift(anchor, month: offset)
+    ends_at = DateTime.shift(anchor, month: offset + 1)
+
+    if DateTime.compare(ends_at, now) == :gt do
+      {starts_at, ends_at}
+    else
+      advance_period_from(anchor, offset + 1, now)
     end
   end
 

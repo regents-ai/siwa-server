@@ -28,6 +28,11 @@ defmodule SiwaServerWeb.HostedController do
           {:error,
            {503, "hosted_key_unreadable", "the stored hosted signing key cannot be opened"}}
 
+        {:error, :service_unavailable} ->
+          Logger.error("hosted request unavailable site=#{site}: database unavailable")
+
+          {:error, {503, "service_unavailable", "the sign-in service is temporarily unavailable"}}
+
         {:error, reason} ->
           Logger.warning("hosted request refused site=#{site} reason=#{reason_code(reason)}")
 

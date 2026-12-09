@@ -95,6 +95,7 @@ defmodule SiwaServerWeb.Plugs.RateLimit do
   defp client_key(conn, :siwa_control_session), do: "control-session:#{client_ip(conn)}"
   defp client_key(conn, :siwa_audience), do: "audience:#{client_ip(conn)}"
   defp client_key(conn, :siwa_hello_card), do: "hello-card:#{client_ip(conn)}"
+  defp client_key(conn, :siwa_daily_stats), do: "daily-stats:#{client_ip(conn)}"
 
   defp client_key(conn, _name) do
     body = fetched_body_params(conn)
@@ -137,7 +138,9 @@ defmodule SiwaServerWeb.Plugs.RateLimit do
   # proxy-wide peer bucket rather than a second header a client could forge
   # itself a private budget with. The address is never persisted, rendered or
   # logged; it lives only in the limiter's key.
-  defp client_ip(conn) do
+  @doc false
+  @spec client_ip(Plug.Conn.t()) :: String.t()
+  def client_ip(conn) do
     address = if @behind_fly_proxy, do: fly_client_ip(conn), else: conn.remote_ip
 
     address

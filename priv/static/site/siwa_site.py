@@ -69,10 +69,13 @@ def check_agent(method, path, host, headers, body=b"", *, key=None):
     if "x-siwa-signature" not in headers:
         return refused(401, "signature_required", "This needs a signed agent request.")
 
+    if not isinstance(host, str) or not host.strip():
+        return refused(400, "bad_request", "Host header is required.")
+
     check = {
         "method": method,
         "path": path,
-        "authority": host.lower(),
+        "authority": host.strip().lower(),
         "headers": {name: headers[name] for name in SIGNED_HEADERS if name in headers},
     }
 
@@ -138,8 +141,20 @@ class PracticeSite(BaseHTTPRequestHandler):
     visits_lock = threading.Lock()
 
     def answer(self):
-        body = self.rfile.read(int(self.headers.get("content-length", 0)))
-        host = self.headers["host"]
+        try:
+            length = int(self.headers.get("content-length", 0))
+            if length < 0:
+                raise ValueError("negative content-length")
+        except ValueError:
+            self.send(400, {"error": {"code": "bad_request", "message": "Invalid Content-Length header."}})
+            return
+
+        body = self.rfile.read(length)
+        host = self.headers.get("host")
+        if not host or not host.strip():
+            self.send(400, {"error": {"code": "bad_request", "message": "Host header is required."}})
+            return
+
         agent, refusal = check_agent(self.command, self.path, host, self.headers, body)
 
         if refusal:

@@ -58,7 +58,8 @@ defmodule SiwaServerWeb.HelloCardController do
          path: path(conn),
          authority: Siwa.Contract.authority(conn),
          headers: headers,
-         body_digest: Siwa.RequestAuth.content_digest_for_body(conn.private.raw_body)
+         body_digest:
+           Siwa.RequestAuth.content_digest_for_body(Map.get(conn.private, :raw_body, ""))
        }}
     end
   end

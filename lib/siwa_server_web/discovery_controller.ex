@@ -32,9 +32,30 @@ defmodule SiwaServerWeb.DiscoveryController do
   end
 
   def daily_stats(conn, _params) do
-    conn
-    |> put_resp_header("cache-control", "public, max-age=300")
-    |> json(SiwaServer.DailyStats.snapshot())
+    case SiwaServer.DailyStats.snapshot() do
+      {:ok, payload, :fresh} ->
+        conn
+        |> put_resp_header("cache-control", "public, max-age=300")
+        |> json(payload)
+
+      {:ok, payload, :stale} ->
+        conn
+        |> put_resp_header("cache-control", "public, max-age=60")
+        |> json(payload)
+
+      {:error, :unavailable} ->
+        conn
+        |> put_status(:service_unavailable)
+        |> put_resp_header("cache-control", "no-store")
+        |> put_resp_header("retry-after", "15")
+        |> json(
+          SiwaServerWeb.ErrorJSON.refusal(
+            conn,
+            "stats_unavailable",
+            "daily statistics are temporarily unavailable"
+          )
+        )
+    end
   end
 
   # The path is a fixed application asset; nothing from the request reaches File.read!.
@@ -75,6 +96,9 @@ defmodule SiwaServerWeb.DiscoveryController do
           })
       end
     end
+  rescue
+    _error in [DBConnection.ConnectionError, Postgrex.Error] ->
+      {:error, {503, "service_unavailable", "the sign-in service is temporarily unavailable"}}
   end
 
   defp origin(%{"origin" => origin} = query) when is_binary(origin) and map_size(query) == 1,

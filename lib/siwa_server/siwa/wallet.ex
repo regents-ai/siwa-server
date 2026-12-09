@@ -154,5 +154,5 @@ defmodule SiwaServer.Siwa.Wallet do
   end
 
   defp unavailable,
-    do: {:error, {500, "wallet_verification_unavailable", "wallet verification is unavailable"}}
+    do: {:error, {503, "wallet_verification_unavailable", "wallet verification is unavailable"}}
 end

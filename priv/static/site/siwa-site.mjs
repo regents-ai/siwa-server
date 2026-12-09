@@ -108,8 +108,19 @@ export async function checkAgent(request, { key = process.env.SIWA_SERVER_KEY, h
 
 // Run directly: a practice site that answers each request with the agent that signed
 // it, and how many times that agent has called since the site started. The path is
-// compared resolved, since a folder such as /tmp on a Mac is a link to another.
-if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
+// compared resolved, since a folder such as /tmp on a Mac is a link to another;
+// importing this module from an extensionless entrypoint (e.g. `node server`) must
+// never fail when process.argv[1] does not exist verbatim on disk.
+function isMainModule() {
+  if (!process.argv[1]) return false;
+  try {
+    return import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href;
+  } catch {
+    return false;
+  }
+}
+
+if (isMainModule()) {
   const port = Number(process.argv[2]);
 
   if (!process.env.SIWA_SERVER_KEY || !Number.isInteger(port)) {
@@ -131,6 +142,10 @@ if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.ar
     const chunks = [];
     for await (const chunk of req) chunks.push(chunk);
     const body = Buffer.concat(chunks);
+
+    if (!req.headers.host) {
+      return send(res, 400, { error: { code: "bad_request", message: "Host header is required." } });
+    }
 
     let request;
 

@@ -11,11 +11,13 @@ import argparse
 import base64
 import contextlib
 import hashlib
+import http.client
 import http.server
 import json
 import os
 import re
 import secrets
+import shlex
 import socket
 import socketserver
 import subprocess
@@ -38,7 +40,12 @@ SIGNER_TIMEOUT_SECONDS = 300
 PASSKEY_WAIT_SECONDS = 300
 HELPER_ANSWER_SECONDS = 10
 HELPER_START_SECONDS = 10
-USER_AGENT = "siwa-agent-client/2.13 (python)"
+MAX_HELPER_FRAME_BYTES = 65_536
+ERC8004_BASE_REGISTRY = "0x8004a169fb4a3325136eb29fa0ceb6d2e539a432"
+REGISTER_STRING_SELECTOR = "0xf2c298be"
+BASE_GAS_PRICE_ORACLE = "0x420000000000000000000000000000000000000f"
+GET_L1_FEE_UPPER_BOUND_SELECTOR = "0xf1c7a58b"
+USER_AGENT = "siwa-agent-client/2.14 (python)"
 # BEGIN SIWA CONTRACT
 # Contract 26f6ba8e03e944a955114615c69f6d699480ac2e9e44bd171c892a7ac0b720a0, written by `mix siwa_server.agent_clients` from the siwa library; do not edit.
 SIWA_CONTRACT = json.loads(
@@ -1143,9 +1150,11 @@ class SiwaError(Exception):
 
 
 class Unreachable(Exception):
-    def __init__(self, host: str, reason: object) -> None:
-        super().__init__(f"could not reach {host}: {reason}")
+    def __init__(self, host: str, reason: object, *, timed_out: bool = False) -> None:
+        verb = "timed out waiting for" if timed_out else "could not reach"
+        super().__init__(f"{verb} {host}: {reason}")
         self.host = host
+        self.timed_out = timed_out
 
 
 def settings() -> dict:
@@ -1205,31 +1214,58 @@ def card_path(config: dict, audience: str) -> str:
 
 
 def http_json(method: str, url: str, body: bytes | None = None, headers: dict | None = None) -> tuple[int, dict | str]:
-    request = urllib.request.Request(url, data=body, method=method)
-    request.add_header("accept", "application/json")
-    request.add_header("user-agent", USER_AGENT)
-    if body is not None:
+    if not isinstance(url, str) or any(ch.isspace() or ord(ch) < 32 for ch in url):
+        raise SiwaError(f"invalid URL: {url!r}")
+    parsed = urllib.parse.urlsplit(url)
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        raise SiwaError(f"invalid URL: {url!r}")
+    try:
+        request = urllib.request.Request(url, data=body, method=method)
+    except ValueError as error:
+        raise SiwaError(f"invalid request: {error}") from error
+    given = headers or {}
+    lower_names = {name.lower() for name in given}
+    if "accept" not in lower_names:
+        request.add_header("accept", "application/json")
+    if "user-agent" not in lower_names:
+        request.add_header("user-agent", USER_AGENT)
+    if body is not None and "content-type" not in lower_names:
         request.add_header("content-type", "application/json")
-    for name, value in (headers or {}).items():
+    for name, value in given.items():
+        if not isinstance(name, str) or not name or any(ch in name or ch in str(value) for ch in ("\r", "\n")):
+            raise SiwaError(f"invalid header {name!r}")
         request.add_header(name, value)
     try:
         with urllib.request.urlopen(request, timeout=30) as response:
             return response.status, decode_body(response.read())
     except urllib.error.HTTPError as error:
         return error.code, decode_body(error.read())
+    except (http.client.InvalidURL, ValueError) as error:
+        raise SiwaError(f"invalid request: {error}") from error
     except OSError as error:
-        raise Unreachable(urllib.parse.urlsplit(url).hostname, getattr(error, "reason", error)) from error
+        reason = getattr(error, "reason", error)
+        timed_out = isinstance(error, (TimeoutError, socket.timeout)) or isinstance(reason, (TimeoutError, socket.timeout))
+        raise Unreachable(parsed.hostname, reason, timed_out=timed_out) from error
 
 
-def network_hint(host: str) -> str:
-    """What to do when a host cannot be reached, shaped by the harness this runs in."""
-    steps = [
-        f"Find out why before you retry: run `curl -sv https://{host}/ -o /dev/null` and show your person",
-        f"the address {host} resolves to and what happened. If curl also hangs, or its connection is closed",
-        f"with no answer, your network blocks {host}; retrying will not help. If curl gets an answer and this",
-        f"client still cannot reach {host}, your network lets curl through but not this client: show your",
-        "person both results.",
-    ]
+def network_hint(host: str, *, timed_out: bool = False) -> str:
+    """What to do when a host cannot be reached or times out, shaped by the harness this runs in."""
+    if timed_out:
+        steps = [
+            f"The request to {host} timed out before an answer arrived, so it may already have landed",
+            "(a pairing code may have been spent, or a write or transaction may have taken effect).",
+            "Check whether it landed before retrying.",
+            f"If timeouts keep happening, run `curl -sv https://{host}/ -o /dev/null` and show your person",
+            f"the address {host} resolves to and what happened.",
+        ]
+    else:
+        steps = [
+            f"Find out why before you retry: run `curl -sv https://{host}/ -o /dev/null` and show your person",
+            f"the address {host} resolves to and what happened. If curl also hangs, or its connection is closed",
+            f"with no answer, your network blocks {host}; retrying will not help. If curl gets an answer and this",
+            f"client still cannot reach {host}, your network lets curl through but not this client: show your",
+            "person both results.",
+        ]
     if f"https://{host}" == DEFAULT_BROKER:
         steps.append(f"If your network blocks {host}, the same SIWA server answers at {FLY_BROKER}: set SIWA_BROKER={FLY_BROKER} for every command.")
     if os.environ.get("CODEX_SANDBOX_NETWORK_DISABLED") == "1":
@@ -1252,6 +1288,8 @@ def decode_body(raw: bytes) -> dict | str:
 
 
 def origin_of(url: str) -> str:
+    if any(ch.isspace() or ord(ch) < 32 for ch in url):
+        raise SiwaError(f"{url} is not an https address")
     parts = urllib.parse.urlsplit(url)
     if parts.scheme != "https" or not parts.hostname:
         raise SiwaError(f"{url} is not an https address")
@@ -1279,6 +1317,8 @@ def audience_for(config: dict, url: str) -> str:
 
 def request_audience(config: dict, url: str, handle: str | None) -> str:
     """The audience a request to `url` signs for: the handle of a practice site at http://localhost:PORT, else the site's own."""
+    if any(ch.isspace() or ord(ch) < 32 for ch in url):
+        raise SiwaError(f"invalid URL: {url!r}")
     if handle is None:
         return audience_for(config, url)
     if not PRACTICE_ADDRESS.match(url):
@@ -1468,8 +1508,33 @@ def sign_message_with(private_key: str, text: str) -> str:
     return "0x" + signed.signature.hex().removeprefix("0x")
 
 
+def validate_registration_transaction(transaction: dict) -> dict:
+    """Restrict transaction signing to the one zero-value Base ERC-8004 register(string) call."""
+    if not isinstance(transaction, dict):
+        raise ValueError("transaction must be an object")
+    tx_chain = int(transaction["chainId"], 16)
+    to = str(transaction["to"]).lower()
+    value = int(transaction["value"], 16)
+    data = str(transaction["data"]).lower()
+    if tx_chain != CHAINS["base"]:
+        raise ValueError(f"only Base (chainId {CHAINS['base']}) registration transactions are allowed")
+    if to != ERC8004_BASE_REGISTRY:
+        raise ValueError("only the Base ERC-8004 agent registry contract is allowed")
+    if value != 0:
+        raise ValueError("only zero-value registration transactions are allowed")
+    if (
+        not data.startswith(REGISTER_STRING_SELECTOR)
+        or len(data) < 10
+        or len(data) % 2 != 0
+        or not re.fullmatch(r"0x[0-9a-f]+", data)
+    ):
+        raise ValueError("only ERC-8004 register(string) calls are allowed")
+    return transaction
+
+
 def sign_transaction_with(private_key: str, transaction: dict) -> str:
-    """Sign a Base transaction given as 0x quantities (chainId, nonce, gas, fees, value) and 0x hex (to, data)."""
+    """Sign a Base ERC-8004 registration transaction given as 0x quantities and 0x hex."""
+    validate_registration_transaction(transaction)
     Account, _encode_defunct = eth_account()
     signed = Account.sign_transaction({
         "type": 2,
@@ -1532,6 +1597,8 @@ def load_receipt(config: dict, key: dict, audience: str) -> dict | None:
     receipt = load_json(receipt_path(config, audience))
     if not receipt or receipt.get("address") != key["address"]:
         return None
+    if receipt.get("chain_id", CHAINS["base"]) != chain_id(key):
+        return None
     return receipt
 
 
@@ -1558,6 +1625,7 @@ def sign_in(config: dict, key: dict, audience: str) -> dict:
     data = verified["data"]
     receipt = {
         "address": address,
+        "chain_id": data.get("chainId", chain_id(key)),
         "audience": audience,
         "receipt": data["receipt"],
         "receipt_expires_at": data["receiptExpiresAt"],
@@ -1596,6 +1664,9 @@ def url_authority(parsed: urllib.parse.SplitResult) -> str:
 
 def signed_headers(key: dict, receipt: dict, method: str, url: str, body: bytes | None) -> dict:
     """Build the SIWA signed-request headers for one request from SIWA_CONTRACT. Each call signs fresh."""
+    # Ensure Touch ID unlock completes before starting the 2-minute signature lifetime.
+    if "locked" in key:
+        unlocked(key, {"op": "address"})
     parsed = urllib.parse.urlsplit(url)
     path = parsed.path or "/"
     if parsed.query:
@@ -1715,7 +1786,18 @@ def command_key_helper(_config: dict, args: argparse.Namespace) -> None:
 
     class Helper(socketserver.StreamRequestHandler):
         def handle(self) -> None:
-            request = json.loads(self.rfile.readline())
+            raw = self.rfile.readline(MAX_HELPER_FRAME_BYTES + 1)
+            if len(raw) > MAX_HELPER_FRAME_BYTES or not raw.endswith(b"\n"):
+                self.wfile.write(json_body({"error": "key helper request too large"}) + b"\n")
+                return
+            try:
+                request = json.loads(raw)
+            except ValueError:
+                self.wfile.write(json_body({"error": "invalid key helper request"}) + b"\n")
+                return
+            if not isinstance(request, dict):
+                self.wfile.write(json_body({"error": "invalid key helper request"}) + b"\n")
+                return
             op = request.get("op")
             try:
                 if op == "address":
@@ -1762,7 +1844,15 @@ def command_whoami(config: dict, _args: argparse.Namespace) -> None:
     signed_in = []
     if os.path.isdir(receipts_dir):
         for name in sorted(os.listdir(receipts_dir)):
-            receipt = load_receipt(config, key, name.removesuffix(".json"))
+            if not name.endswith(".json"):
+                continue
+            audience = name.removesuffix(".json")
+            if not AUDIENCE_NAME.match(audience):
+                continue
+            try:
+                receipt = load_receipt(config, key, audience)
+            except (OSError, ValueError, SiwaError):
+                continue
             if receipt_is_fresh(receipt):
                 signed_in.append({"site": receipt["audience"], "until": receipt["receipt_expires_at"]})
     shown = {"address": key["address"]}
@@ -1885,7 +1975,15 @@ def saved_card(config: dict, audience: str) -> str:
 def command_request(config: dict, args: argparse.Namespace) -> None:
     audience = request_audience(config, args.url, args.handle)
     body = None if args.body is None else args.body.encode("utf-8")
-    extra = dict(pair.split("=", 1) for pair in args.header)
+    extra: dict[str, str] = {}
+    for pair in args.header:
+        if "=" not in pair:
+            raise SiwaError(f"--header must be NAME=VALUE, got {pair!r}")
+        name, value = pair.split("=", 1)
+        name = name.strip()
+        if not name or any(ch in name or ch in value for ch in ("\r", "\n")):
+            raise SiwaError(f"invalid --header {pair!r}")
+        extra[name] = value
     if args.hello_card is not None:
         extra["x-siwa-hello-card"] = saved_card(config, audience_for(config, args.hello_card))
     print_response(*send_signed(config, audience, args.method.upper(), args.url, body, extra))
@@ -1905,6 +2003,17 @@ def base_rpc(config: dict, method: str, params: list):
     return body["result"]
 
 
+def estimate_base_l1_fee(config: dict, data_hex: str) -> int:
+    """Upper-bound Base L1 data fee from the OP Stack GasPriceOracle predeploy, or 0 if unavailable."""
+    try:
+        unsigned_size = len(bytes.fromhex(data_hex.removeprefix("0x"))) + 120
+        call_data = f"{GET_L1_FEE_UPPER_BOUND_SELECTOR}{unsigned_size:064x}"
+        result = base_rpc(config, "eth_call", [{"to": BASE_GAS_PRICE_ORACLE, "data": call_data}, "latest"])
+        return int(result, 16)
+    except (SiwaError, Unreachable, ValueError, TypeError):
+        return 0
+
+
 def send_registration(config: dict, key: dict, step: dict) -> str:
     """Sign the registration with this client's key and send it on Base; the wallet pays the gas."""
     call = {"from": step["from"], "to": step["to"], "data": step["data"], "value": step["value"]}
@@ -1912,10 +2021,12 @@ def send_registration(config: dict, key: dict, step: dict) -> str:
     tip = int(base_rpc(config, "eth_maxPriorityFeePerGas", []), 16)
     base_fee = int(base_rpc(config, "eth_getBlockByNumber", ["latest", False])["baseFeePerGas"], 16)
     max_fee = base_fee * 2 + tip
+    l1_fee = estimate_base_l1_fee(config, step["data"])
+    max_cost = gas * max_fee + l1_fee
     balance = int(base_rpc(config, "eth_getBalance", [step["from"], "latest"]), 16)
-    if balance < gas * max_fee:
+    if balance < max_cost:
         raise SiwaError(
-            f"{step['from']} holds {balance} wei on Base; the registration needs up to {gas * max_fee} wei of ETH on Base for gas. "
+            f"{step['from']} holds {balance} wei on Base; the registration needs up to {max_cost} wei of ETH on Base for gas and L1 data fee. "
             "Ask your person to send a little ETH on Base to that address, then run this again."
         )
     transaction = {
@@ -1941,6 +2052,20 @@ def wait_for_registration(config: dict, profile: dict, tx_hash: str) -> tuple[in
         time.sleep(2)
 
 
+def register_followup_command(args: argparse.Namespace, tx_hash: str) -> str:
+    parts = [
+        "uv run siwa_agent.py register-agent",
+        "--name",
+        shlex.quote(args.name),
+        "--description",
+        shlex.quote(args.description),
+    ]
+    if args.image:
+        parts.extend(["--image", shlex.quote(args.image)])
+    parts.extend(["--tx-hash", shlex.quote(tx_hash)])
+    return " ".join(parts)
+
+
 def command_register_agent(config: dict, args: argparse.Namespace) -> None:
     key = require_key(config)
     profile = {"wallet_address": key["address"], "name": args.name, "description": args.description}
@@ -1955,15 +2080,51 @@ def command_register_agent(config: dict, args: argparse.Namespace) -> None:
         return
     step = body["data"]
     if "signer" in key:
-        same = f"--name {json.dumps(args.name)} --description {json.dumps(args.description)}" + (f" --image {json.dumps(args.image)}" if args.image else "")
         print(json.dumps({
             "step": step,
-            "send": f"cast send {step['to']} 'register(string)' '{step['agentUri']}' --rpc-url {config['base_rpc']} --account agent",
-            "then": f"uv run siwa_agent.py register-agent {same} --tx-hash 0xTRANSACTION_HASH",
+            "send": f"cast send {shlex.quote(step['to'])} 'register(string)' {shlex.quote(step['agentUri'])} --rpc-url {shlex.quote(config['base_rpc'])} --account agent",
+            "then": register_followup_command(args, "0xTRANSACTION_HASH"),
             "note": "Send this one transaction from your wallet on Base with your wallet tool, then report its hash with the `then` command.",
         }, indent=2))
         return
-    print_response(*wait_for_registration(config, profile, send_registration(config, key, step)))
+    tx_hash = send_registration(config, key, step)
+    followup = register_followup_command(args, tx_hash)
+    print(json.dumps({
+        "txHash": tx_hash,
+        "status": "sent",
+        "then": followup,
+        "note": "Registration transaction sent on Base. If reporting fails, run the `then` command with this hash; never run register-agent without --tx-hash again.",
+    }), file=sys.stderr, flush=True)
+    try:
+        reg_status, reg_body = wait_for_registration(config, profile, tx_hash)
+    except Unreachable as error:
+        print(json.dumps({
+            "error": str(error),
+            "txHash": tx_hash,
+            "then": followup,
+            "hint": f"The registration transaction was already sent on Base ({tx_hash}); do not send a second one. Once the server is reachable, run the `then` command. {network_hint(error.host, timed_out=error.timed_out)}",
+        }), file=sys.stderr)
+        sys.exit(3)
+    except SiwaError as error:
+        print(json.dumps({
+            "error": str(error),
+            "txHash": tx_hash,
+            "then": followup,
+            "hint": f"The registration transaction was already sent on Base ({tx_hash}); do not send a second one. Report it with the `then` command.",
+        }), file=sys.stderr)
+        sys.exit(2)
+    if reg_status >= 400 or (isinstance(reg_body, dict) and reg_body.get("code") == "registration_pending"):
+        print(json.dumps({
+            "status": reg_status,
+            "txHash": tx_hash,
+            "then": followup,
+            "note": "Registration transaction was already sent on Base; do not send a second one. Report this hash with the `then` command.",
+            "body": reg_body,
+        }, indent=2))
+        if reg_status >= 400:
+            sys.exit(1)
+        return
+    print_response(reg_status, reg_body)
 
 
 def command_link_agent(config: dict, args: argparse.Namespace) -> None:
@@ -2087,7 +2248,7 @@ def main(argv: list[str]) -> None:
         print(json.dumps({"error": str(error)}), file=sys.stderr)
         sys.exit(2)
     except Unreachable as error:
-        print(json.dumps({"error": str(error), "hint": network_hint(error.host)}), file=sys.stderr)
+        print(json.dumps({"error": str(error), "hint": network_hint(error.host, timed_out=error.timed_out)}), file=sys.stderr)
         sys.exit(3)
 
 

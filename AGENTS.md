@@ -4,7 +4,7 @@ Sign-in with an agent wallet (`SIWA v2` `EIP-191` and `SIWA v3` hybrid `EIP-191`
 
 ## Operational & security rules
 
-- **Current live baseline:** `siwa.regents.sh` `v115` (`ebe900c` fail-closed boundary hardening) through `v117` (`f2ed055` dual-bucket ETS Edge `ScannerTarpit`: `6/60s` heavy malformed-UTF-8/recon, `90/60s` `400`/`401`/`404` bursts). Record every production release in `RELEASES.md`.
+- **Current live baseline:** `siwa.regents.sh` `v123` (`1807005`, site-to-service routes exempt from `ScannerTarpit` status-burst bans; heavy `6/60s` malformed-UTF-8/recon and `90/60s` scanner `400`/`401`/`404` buckets intact). Record every production release in `RELEASES.md`.
 - **Zero `.env` / secret reads:** Never read `.env*`, keystores, PEM private keys, or raw Fly secrets (`SIWA_RECEIPT_SECRET`, `KEYSTORE_PASSWORD`, `SIWA_CARD_KEYS`, `SIWA_HOSTED_SIGNERS`, `STRIPE_*`), and never log or print receipts, signatures, tokens, or DB URIs.
 - **Zero `gh run watch`:** Never run blocking `gh run watch`; use non-blocking `gh run list` / `gh run view --json`.
 - **Read-only prod audits before mutations:** Always check `fly status -a siwa-server`, `GET https://siwa.regents.sh/readyz`, `GET https://siwa.regents.sh/.well-known/jwks.json`, and `RELEASES.md` before mutating or deploying.

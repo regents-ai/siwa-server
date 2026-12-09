@@ -10,10 +10,10 @@ defmodule Mix.Tasks.SiwaServer.ContractCheck do
     {"GET", "/"} => MapSet.new(~w(200)),
     {"GET", "/healthz"} => MapSet.new(~w(200)),
     {"GET", "/readyz"} => MapSet.new(~w(200 503)),
-    {"GET", "/stats/daily"} => MapSet.new(~w(200)),
+    {"GET", "/stats/daily"} => MapSet.new(~w(200 429 503)),
     {"GET", "/regent-services-contract.openapiv3.yaml"} => MapSet.new(~w(200)),
     {"GET", "/api/shared/siwa/audiences"} => MapSet.new(~w(200)),
-    {"GET", "/api/shared/siwa/audience"} => MapSet.new(~w(200 400 404 429)),
+    {"GET", "/api/shared/siwa/audience"} => MapSet.new(~w(200 400 404 429 503)),
     {"GET", "/.well-known/jwks.json"} => MapSet.new(~w(200)),
     {"POST", "/api/shared/siwa/hello-card"} =>
       MapSet.new(~w(200 400 401 404 409 413 415 429 500 502 503)),
@@ -21,24 +21,25 @@ defmodule Mix.Tasks.SiwaServer.ContractCheck do
       MapSet.new(~w(200 400 401 402 403 409 413 415 429 500 502 503)),
     {"POST", "/api/shared/siwa/activity"} => MapSet.new(~w(200 400 401 413 415 429)),
     {"POST", "/api/shared/siwa/agent/register-step"} => MapSet.new(~w(200 400 413 415 429)),
-    {"POST", "/api/shared/siwa/agent/registered"} => MapSet.new(~w(200 400 413 415 422 429 502)),
+    {"POST", "/api/shared/siwa/agent/registered"} =>
+      MapSet.new(~w(200 400 413 415 422 429 502 503)),
     {"POST", "/api/shared/siwa/agent/link-challenge"} =>
-      MapSet.new(~w(200 400 413 415 422 429 502)),
+      MapSet.new(~w(200 400 413 415 422 429 502 503)),
     {"POST", "/api/shared/siwa/agent/link"} =>
-      MapSet.new(~w(200 400 401 404 413 415 422 429 502)),
+      MapSet.new(~w(200 400 401 404 413 415 422 429 502 503)),
     {"POST", "/api/shared/siwa/agent-book/challenge"} =>
-      MapSet.new(~w(200 400 404 409 413 415 429 502)),
+      MapSet.new(~w(200 400 404 409 413 415 429 502 503)),
     {"POST", "/api/shared/siwa/agent-book/accept"} =>
-      MapSet.new(~w(200 400 401 404 409 413 415 429 502)),
+      MapSet.new(~w(200 400 401 404 409 413 415 429 502 503)),
     {"POST", "/api/shared/siwa/pq/enroll-challenge"} =>
       MapSet.new(~w(200 400 409 413 415 429 500 503)),
     {"POST", "/api/shared/siwa/pq/enroll"} =>
       MapSet.new(~w(200 400 401 404 409 413 415 429 500 502 503)),
-    {"GET", "/agent-profiles/{profile_id}"} => MapSet.new(~w(200 404 429)),
+    {"GET", "/agent-profiles/{profile_id}"} => MapSet.new(~w(200 404 429 503)),
     {"POST", "/api/shared/siwa/wallet/nonce"} =>
-      MapSet.new(~w(200 400 401 403 404 413 415 429 500)),
+      MapSet.new(~w(200 400 401 403 404 413 415 429 500 503)),
     {"POST", "/api/shared/siwa/wallet/verify"} =>
-      MapSet.new(~w(200 400 401 403 404 413 415 429 500 502)),
+      MapSet.new(~w(200 400 401 403 404 413 415 429 500 502 503)),
     {"POST", "/api/shared/siwa/hosted"} => MapSet.new(~w(200 400 401 413 415 422 429 503)),
     {"POST", "/api/control/v1/session"} => MapSet.new(~w(200 401 429 503)),
     {"GET", "/api/control/v1/account"} => MapSet.new(~w(200 401 503)),

@@ -44,20 +44,48 @@ defmodule SiwaServer.Billing.Notice do
 
   def verify(_body, _headers, _secret, _now), do: :error
 
-  @doc "Whether `header` carries a syntactically valid Stripe timestamp and 64-hex `v1` signature."
-  @spec well_formed_signature?(term()) :: boolean()
-  def well_formed_signature?(header)
+  @doc """
+  Whether `header` carries a syntactically valid Stripe timestamp and 64-hex `v1`
+  signature. When `now` (unix seconds) is given, also requires the timestamp to
+  fall within the #{@tolerance_seconds}-second verification window so stale or
+  forged timestamps cannot fill quarantine storage.
+  """
+  @spec well_formed_signature?(term(), integer() | nil) :: boolean()
+  def well_formed_signature?(header, now \\ nil)
+
+  def well_formed_signature?(header, now)
       when is_binary(header) and byte_size(header) in 1..@max_signature_header_bytes do
     case parse(header) do
       {:ok, timestamp, signatures} when timestamp > 0 ->
-        Enum.any?(signatures, &Regex.match?(@hex_signature_regex, &1))
+        within_window?(timestamp, now) and
+          Enum.any?(signatures, &Regex.match?(@hex_signature_regex, &1))
 
       _malformed ->
         false
     end
   end
 
-  def well_formed_signature?(_other), do: false
+  def well_formed_signature?(_other, _now), do: false
+
+  defp within_window?(_timestamp, nil), do: true
+
+  defp within_window?(timestamp, now) when is_integer(now),
+    do: abs(now - timestamp) <= @tolerance_seconds
+
+  @doc "Whether `raw_body` decodes to an actionable Stripe event payload this service acts on."
+  @spec actionable_payload?(binary()) :: boolean()
+  def actionable_payload?(raw_body) when is_binary(raw_body) do
+    case Jason.decode(raw_body) do
+      {:ok, %{"id" => id, "type" => type, "data" => %{"object" => object}}}
+      when is_binary(id) and byte_size(id) in 1..255 ->
+        not is_nil(job(@kinds[type], object))
+
+      _other ->
+        false
+    end
+  end
+
+  def actionable_payload?(_other), do: false
 
   @doc "The `v1` signature of `body` sent at `timestamp`."
   @spec signature(binary(), integer(), String.t()) :: String.t()

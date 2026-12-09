@@ -140,10 +140,12 @@ defmodule SiwaServer.AgentRegistration do
       {:error, reason} ->
         lookup_failed(reason)
     end
+  rescue
+    _error in [Postgrex.Error, DBConnection.ConnectionError] -> unavailable()
   end
 
   @doc "The ERC-8004 registration file for `profile_id`, once a registration of it has landed."
-  @spec profile(String.t()) :: {:ok, map()} | :error
+  @spec profile(String.t()) :: {:ok, map()} | :error | error()
   def profile(profile_id) do
     case Repo.all(
            from r in __MODULE__,
@@ -172,6 +174,8 @@ defmodule SiwaServer.AgentRegistration do
              end)
          }}
     end
+  rescue
+    _error in [Postgrex.Error, DBConnection.ConnectionError] -> unavailable()
   end
 
   @doc """
@@ -209,6 +213,8 @@ defmodule SiwaServer.AgentRegistration do
          }
        }}
     end
+  rescue
+    _error in [Postgrex.Error, DBConnection.ConnectionError] -> unavailable()
   end
 
   @doc """
@@ -238,7 +244,12 @@ defmodule SiwaServer.AgentRegistration do
              "registryAddress" => @registry
            })
        }}
+    else
+      {:error, {_status, _code, _message}} = error -> error
+      {:error, _fault} -> unavailable()
     end
+  rescue
+    _error in [Postgrex.Error, DBConnection.ConnectionError] -> unavailable()
   end
 
   @doc """
@@ -263,22 +274,46 @@ defmodule SiwaServer.AgentRegistration do
   """
   @spec check_owners() :: :ok
   def check_owners do
-    rpc_url = Config.base_rpc_url()
+    case Config.base_rpc_url() do
+      nil ->
+        Logger.warning("registry owner check skipped: base rpc url is not configured")
+        :ok
 
-    from(l in Link, select: {l.wallet_address, l.token_id})
-    |> Repo.all()
-    |> Enum.each(fn {wallet_address, token_id} ->
-      case registry_names?(rpc_url, wallet_address, token_id) do
-        {:ok, true} ->
-          set_status(wallet_address, token_id, :listed)
+      rpc_url ->
+        links = Repo.all(from l in Link, select: {l.wallet_address, l.token_id})
 
-        {:ok, false} ->
-          set_status(wallet_address, token_id, :ended)
+        SiwaServer.TaskSupervisor
+        |> Task.Supervisor.async_stream_nolink(
+          links,
+          &check_owner(rpc_url, &1),
+          max_concurrency: 8,
+          timeout: 15_000,
+          on_timeout: :kill_task,
+          ordered: false
+        )
+        |> Enum.each(fn
+          {:ok, :ok} ->
+            :ok
 
-        {:error, reason} ->
-          Logger.warning("registry owner check failed token_id=#{token_id} reason=#{reason}")
-      end
-    end)
+          {:exit, reason} ->
+            Logger.warning("registry owner check task exited reason=#{inspect(reason)}")
+        end)
+    end
+  end
+
+  defp check_owner(rpc_url, {wallet_address, token_id}) do
+    case registry_names?(rpc_url, wallet_address, token_id) do
+      {:ok, true} ->
+        set_status(wallet_address, token_id, :listed)
+
+      {:ok, false} ->
+        set_status(wallet_address, token_id, :ended)
+
+      {:error, reason} ->
+        Logger.warning("registry owner check failed token_id=#{token_id} reason=#{reason}")
+    end
+
+    :ok
   end
 
   @doc false
@@ -305,8 +340,9 @@ defmodule SiwaServer.AgentRegistration do
 
     with [] <- Map.keys(params) -- Enum.map(fields, &Atom.to_string/1),
          {:ok, request} <- apply_action(changeset, :cast),
+         {:ok, wallet_address} <- Address.normalize(request.wallet_address),
          false <- "" in [String.trim(request.name), String.trim(request.description)] do
-      {:ok, request}
+      {:ok, %{request | wallet_address: wallet_address}}
     else
       _invalid ->
         {:error, {400, "invalid_request", "request body does not match the SIWA contract"}}
@@ -331,34 +367,37 @@ defmodule SiwaServer.AgentRegistration do
       profile_url = profile_url(profile_id)
       now = DateTime.utc_now(:second)
 
-      {:ok, _link} =
-        keep_registration(
-          %{
-            id: Ecto.UUID.generate(),
-            profile_id: profile_id,
-            wallet_address: wallet_address,
-            name: request.name,
-            description: request.description,
-            image: request.image,
-            token_id: token_id,
-            tx_hash: hash,
-            inserted_at: now,
-            updated_at: now
-          },
-          profile_url
-        )
+      case keep_registration(
+             %{
+               id: Ecto.UUID.generate(),
+               profile_id: profile_id,
+               wallet_address: wallet_address,
+               name: request.name,
+               description: request.description,
+               image: request.image,
+               token_id: token_id,
+               tx_hash: hash,
+               inserted_at: now,
+               updated_at: now
+             },
+             profile_url
+           ) do
+        {:ok, _link} ->
+          {:ok,
+           %{
+             "code" => "agent_registered",
+             "data" =>
+               Map.merge(registration(token_id, profile_url), %{
+                 "txHash" => hash,
+                 "walletAddress" => wallet_address,
+                 "chainId" => @chain_id,
+                 "registryAddress" => @registry
+               })
+           }}
 
-      {:ok,
-       %{
-         "code" => "agent_registered",
-         "data" =>
-           Map.merge(registration(token_id, profile_url), %{
-             "txHash" => hash,
-             "walletAddress" => wallet_address,
-             "chainId" => @chain_id,
-             "registryAddress" => @registry
-           })
-       }}
+        {:error, _fault} ->
+          unavailable()
+      end
     else
       {:ok, nil} -> lookup_failed("receipt disappeared")
       {:error, reason} -> lookup_failed(reason)
@@ -577,4 +616,7 @@ defmodule SiwaServer.AgentRegistration do
       {:error,
        {502, "agent_registration_lookup_failed",
         "could not read the registration on Base: #{reason}"}}
+
+  defp unavailable,
+    do: {:error, {503, "service_unavailable", "the sign-in service is temporarily unavailable"}}
 end

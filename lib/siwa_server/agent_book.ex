@@ -100,6 +100,8 @@ defmodule SiwaServer.AgentBook do
          }
        }}
     end
+  rescue
+    _error in [Postgrex.Error, DBConnection.ConnectionError] -> unavailable()
   end
 
   @doc """
@@ -127,7 +129,12 @@ defmodule SiwaServer.AgentBook do
 
       {:error, {_status, _code, _message}} = error ->
         error
+
+      {:error, _fault} ->
+        unavailable()
     end
+  rescue
+    _error in [Postgrex.Error, DBConnection.ConnectionError] -> unavailable()
   end
 
   defp lookup(wallet_address) do
@@ -227,4 +234,7 @@ defmodule SiwaServer.AgentBook do
     do:
       "0x" <>
         (human_id |> Integer.to_string(16) |> String.downcase() |> String.pad_leading(64, "0"))
+
+  defp unavailable,
+    do: {:error, {503, "service_unavailable", "the sign-in service is temporarily unavailable"}}
 end

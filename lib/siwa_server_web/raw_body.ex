@@ -6,16 +6,27 @@ defmodule SiwaServerWeb.RawBody do
   (`SiwaServer.Billing.Notice.verify/4`) and an agent's hello card request,
   whose `content-digest` is signed (`SiwaServerWeb.HelloCardController`). Every
   other request is only read.
+
+  Matches on `conn.path_info` (the same segment list `SiwaServerWeb.Router`
+  routes on) so a trailing slash never skips raw-body capture, and accumulates
+  bytes across chunked `{:more, chunk, conn}` reads.
   """
 
-  @paths ["/api/stripe/webhook", "/api/shared/siwa/hello-card"]
+  @path_infos [
+    ["api", "stripe", "webhook"],
+    ["api", "shared", "siwa", "hello-card"]
+  ]
 
   @spec read_body(Plug.Conn.t(), keyword()) ::
           {:ok, binary(), Plug.Conn.t()} | {:more, binary(), Plug.Conn.t()} | {:error, term()}
-  def read_body(%Plug.Conn{request_path: path} = conn, opts) when path in @paths do
+  def read_body(%Plug.Conn{path_info: path_info} = conn, opts) when path_info in @path_infos do
     case Plug.Conn.read_body(conn, opts) do
-      {:ok, body, conn} -> {:ok, body, Plug.Conn.put_private(conn, :raw_body, body)}
-      more_or_error -> more_or_error
+      {status, chunk, conn} when status in [:ok, :more] ->
+        existing = Map.get(conn.private, :raw_body, "")
+        {status, chunk, Plug.Conn.put_private(conn, :raw_body, existing <> chunk)}
+
+      {:error, _reason} = error ->
+        error
     end
   end
 

@@ -197,14 +197,72 @@ defmodule SiwaServer.Billing.Subscription do
       |> Repo.update!()
 
     if status in Billing.working_statuses() do
-      %{"current_period_start" => starts_at, "current_period_end" => ends_at} =
-        Enum.find(subscription["items"]["data"], &(&1["price"]["id"] == price_id))
+      case period_bounds(subscription, customer, id, price_id) do
+        {:ok, starts_at, ends_at} ->
+          Billing.put_period(customer, unix(starts_at), unix(ends_at))
+          {:ok, :synced}
 
-      Billing.put_period(customer, unix(starts_at), unix(ends_at))
+        :missing ->
+          {:ok, :synced_without_period}
+      end
+    else
+      {:ok, :synced}
     end
-
-    {:ok, :synced}
   end
+
+  defp period_bounds(subscription, customer, id, price_id) do
+    items = get_in(subscription, ["items", "data"]) || []
+    item = find_price_item(items, customer, id, price_id)
+
+    case extract_period_bounds(item, subscription) do
+      {:ok, starts_at, ends_at} ->
+        {:ok, starts_at, ends_at}
+
+      :missing ->
+        Logger.error(
+          "billing check failed check=subscription_price customer=#{customer.id} " <>
+            "subscription=#{id} expected_price=#{price_id} item_count=#{length(items)}"
+        )
+
+        :telemetry.execute([:siwa_server, :billing, :check_failed], %{}, %{
+          check: "subscription_price"
+        })
+
+        :missing
+    end
+  end
+
+  defp find_price_item(items, customer, id, price_id) do
+    Enum.find(items, &(get_in(&1, ["price", "id"]) == price_id)) ||
+      fallback_item(items, customer, id, price_id)
+  end
+
+  defp extract_period_bounds(item, subscription) do
+    starts_at = field_or_fallback(item, subscription, "current_period_start")
+    ends_at = field_or_fallback(item, subscription, "current_period_end")
+
+    if is_integer(starts_at) and is_integer(ends_at) and ends_at > starts_at,
+      do: {:ok, starts_at, ends_at},
+      else: :missing
+  end
+
+  defp field_or_fallback(%{} = item, subscription, key), do: item[key] || subscription[key]
+  defp field_or_fallback(nil, subscription, key), do: subscription[key]
+
+  defp fallback_item([single], customer, id, price_id) do
+    Logger.warning(
+      "billing subscription price mismatch customer=#{customer.id} subscription=#{id} " <>
+        "expected_price=#{price_id} found_price=#{inspect(get_in(single, ["price", "id"]))}"
+    )
+
+    :telemetry.execute([:siwa_server, :billing, :check_failed], %{}, %{
+      check: "subscription_price"
+    })
+
+    single
+  end
+
+  defp fallback_item(_items, _customer, _id, _price_id), do: nil
 
   @doc "A unix time from Stripe as a database time."
   @spec unix(integer()) :: DateTime.t()

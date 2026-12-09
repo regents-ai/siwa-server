@@ -33,10 +33,11 @@ defmodule SiwaDemoWeb.AgentAuth do
 
   # Service refusals about this site and its account, never about the agent's request.
   @site_codes ~w(site_key_invalid site_audience_mismatch site_key_required billing_required
-                 agent_cap_reached site_not_verified site_rate_limited verification_unavailable)
+                 agent_cap_reached site_not_verified site_rate_limited verification_unavailable
+                 service_unavailable wallet_audience_disabled)
 
   # What the log keeps of such a refusal: never the key or the signed headers.
-  @logged [:reason, :siwa_status, :siwa_code, :siwa_message, :transport_error]
+  @logged [:reason, :siwa_status, :siwa_code, :siwa_message, :retry_after, :transport_error]
 
   @impl Plug
   def init(opts), do: opts
@@ -76,18 +77,33 @@ defmodule SiwaDemoWeb.AgentAuth do
 
     conn
     |> put_status(status)
+    |> put_retry_after(status, failure)
     |> json(%{error: %{code: code, message: message, hint: hint}})
     |> halt()
   end
 
+  defp put_retry_after(conn, 503, %{retry_after: value}) when is_binary(value) and value != "",
+    do: put_resp_header(conn, "retry-after", value)
+
+  defp put_retry_after(conn, _status, _failure), do: conn
+
   defp refusal(%{reason: reason}) when is_map_key(@refusals, reason),
     do: {401, Atom.to_string(reason), Map.fetch!(@refusals, reason), @hint}
 
-  defp refusal(%{siwa_status: status, siwa_code: code, siwa_message: message})
-       when status in [400, 401, 409] and code not in @site_codes,
-       do: {401, code, message, @hint}
+  # Only a 401 or 409 whose code does not begin `site_` is about the agent's own
+  # request. A 400 means this site sent a malformed check and is a site-side 503.
+  defp refusal(%{siwa_status: status, siwa_code: code, siwa_message: message} = failure)
+       when status in [401, 409] and is_binary(code) and code not in @site_codes do
+    if String.starts_with?(code, "site_") do
+      site_unavailable()
+    else
+      {401, code, message, failure[:siwa_hint] || @hint}
+    end
+  end
 
-  defp refusal(_failure),
+  defp refusal(_failure), do: site_unavailable()
+
+  defp site_unavailable,
     do:
       {503, "service_unavailable", "This site cannot check agent requests right now.",
        "Try again in a few minutes. The client signs each request fresh."}

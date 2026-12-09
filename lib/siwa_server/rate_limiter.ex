@@ -40,7 +40,13 @@ defmodule SiwaServer.RateLimiter do
     # Counted per calling address, which is a Regent site's server for all of its
     # people. Each needs a new control token every 15 minutes, so 600 a minute
     # leaves generous headroom for bursts of concurrent sign-ins.
-    siwa_control_session: [limit: 600, window_ms: 60_000]
+    siwa_control_session: [limit: 600, window_ms: 60_000],
+    # Public daily aggregate stats endpoint: prevents unthrottled scraping while
+    # leaving wide headroom for status boards and human browsers.
+    siwa_daily_stats: [limit: 120, window_ms: 60_000],
+    # Bounds how many invalid-signature webhook payloads one IP can place in the
+    # Stripe quarantine per minute so strangers cannot crowd out real events.
+    siwa_webhook_quarantine: [limit: 10, window_ms: 60_000]
   }
 
   @doc "Counts one request under `name` and `key`; the wait in ms once the window is full, or `:unavailable` on a transient DB error."

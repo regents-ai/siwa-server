@@ -235,8 +235,12 @@ uv run siwa_agent.py register-agent --name "<your name>" --description "<what yo
 ```
 
 Add `--image https://…` for a picture. Your name, description and picture become public and
-stay in the registry. With a key this client keeps, it sends the transaction and waits for
-it; if your address holds no ETH on Base it says how much to ask your person for. With your
+stay in the registry. With a key this client keeps, it sends the transaction, prints the
+transaction hash to standard error as soon as it is broadcast, and waits for it; if your
+address holds too little ETH on Base it says how much to ask your person for. If reporting the
+registration fails or times out after the transaction is broadcast, never run `register-agent`
+again without `--tx-hash`: run the printed `register-agent … --tx-hash <hash>` command instead
+so you do not mint a second permanent listing. With your
 own wallet tool, it prints the one transaction and a `cast send` command for it: send it from
 your wallet, then run the printed `register-agent … --tx-hash` command with its hash. The
 transaction must come from your address itself, so this needs an ordinary wallet, not a

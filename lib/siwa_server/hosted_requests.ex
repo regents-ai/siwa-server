@@ -27,6 +27,7 @@ defmodule SiwaServer.HostedRequests do
   alias SiwaServer.Siwa.Wallet
 
   @table "siwa_hosted_identities"
+  @database_faults [DBConnection.ConnectionError, Postgrex.Error]
 
   @doc """
   Registers a connection (`"register"`), answering with its signer's address,
@@ -40,6 +41,8 @@ defmodule SiwaServer.HostedRequests do
          {:ok, address} <- Siwa.RemoteSigner.get_address(signer) do
       {:ok, %{address: address}}
     end
+  rescue
+    _error in @database_faults -> {:error, :service_unavailable}
   end
 
   def handle(
@@ -70,6 +73,8 @@ defmodule SiwaServer.HostedRequests do
         wallet_audiences: [site]
       )
     end
+  rescue
+    _error in @database_faults -> {:error, :service_unavailable}
   end
 
   def handle(_site, _params), do: {:error, :hosted_request_not_allowed}
@@ -259,6 +264,12 @@ defmodule SiwaServer.HostedRequests do
              })
            ) do
       {:ok, receipt}
+    else
+      {:error, {status, _code, _message}} when status >= 500 ->
+        {:error, :service_unavailable}
+
+      error ->
+        error
     end
   end
 end

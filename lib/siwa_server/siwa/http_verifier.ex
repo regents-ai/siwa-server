@@ -109,19 +109,22 @@ defmodule SiwaServer.Siwa.HttpVerifier do
   def verify(params, audience) do
     with :ok <- keyless(audience),
          {:ok, request} <- cast(params),
-         {:ok, verified} <-
-           authenticate(
+         {:ok, verified, replay} <-
+           authenticate_deferred(
              request,
              audience,
              Map.get(Config.wallet_origins(), audience, []),
-             Map.keys(Config.wallet_origins()),
-             &consume_keyless/2
-           ) do
-      {:ok, answer(request, verified, audience, nil, %{})}
+             Map.keys(Config.wallet_origins())
+           ),
+         {:ok, metadata} <- agent_metadata(verified.claims["sub"]),
+         :ok <- consume_keyless(replay) do
+      {:ok, answer(request, verified, audience, nil, %{}, metadata)}
     else
       error -> refusal(error)
     end
   end
+
+  defp consume_keyless({replay_key, expires}), do: consume_keyless(replay_key, expires)
 
   defp consume_keyless(replay_key, expires) do
     case ReplayStore.consume(replay_key, expires) do
@@ -149,9 +152,11 @@ defmodule SiwaServer.Siwa.HttpVerifier do
          :ok <- usable(site),
          {:ok, request} <- cast(params),
          {:ok, verified, replay} <- authenticate_once_used(request, site),
+         {:ok, metadata} <- agent_metadata(verified.claims["sub"]),
          subject = subject(verified.claims),
          {:ok, counted} <- use_up(site, customer, subject, replay) do
-      {:ok, answer(request, verified, site.audience, counted, keyed_fields(subject, counted))}
+      {:ok,
+       answer(request, verified, site.audience, counted, keyed_fields(subject, counted), metadata)}
     else
       error -> refusal(error)
     end
@@ -180,9 +185,22 @@ defmodule SiwaServer.Siwa.HttpVerifier do
   end
 
   defp keyless(audience) do
-    if Map.has_key?(Config.wallet_origins(), audience) or not Customers.site_audience?(audience),
-      do: :ok,
-      else: {:error, {401, "site_key_required", "this site's audience needs its server key"}}
+    cond do
+      Map.has_key?(Config.wallet_origins(), audience) ->
+        :ok
+
+      Customers.site_audience?(audience) ->
+        {:error, {401, "site_key_required", "this site's audience needs its server key"}}
+
+      true ->
+        {:error,
+         {403, "wallet_audience_disabled",
+          "wallet author sign-in is not enabled for this audience"}}
+    end
+  rescue
+    _error in @database_faults ->
+      {:error,
+       {503, "verification_unavailable", "the sign-in service is temporarily unavailable"}}
   end
 
   defp site(key) do
@@ -194,6 +212,10 @@ defmodule SiwaServer.Siwa.HttpVerifier do
         {:error,
          {401, "site_key_invalid", "the server key is not valid, revoked, or its site archived"}}
     end
+  rescue
+    _error in @database_faults ->
+      {:error,
+       {503, "verification_unavailable", "the sign-in service is temporarily unavailable"}}
   end
 
   # Counted per site, however many of its servers ask, before anything is checked
@@ -288,6 +310,10 @@ defmodule SiwaServer.Siwa.HttpVerifier do
   # that step, so an accepted request without a kept key is a fault, not a
   # refusal.
   defp authenticate_once_used(request, site) do
+    authenticate_deferred(request, site.audience, site.origins, [site.audience])
+  end
+
+  defp authenticate_deferred(request, audience, origins, wallet_audiences) do
     ref = make_ref()
 
     keep = fn replay_key, expires ->
@@ -295,7 +321,7 @@ defmodule SiwaServer.Siwa.HttpVerifier do
       :ok
     end
 
-    result = authenticate(request, site.audience, site.origins, [site.audience], keep)
+    result = authenticate(request, audience, origins, wallet_audiences, keep)
 
     kept =
       receive do
@@ -308,6 +334,21 @@ defmodule SiwaServer.Siwa.HttpVerifier do
       {{:ok, verified}, {_key, _expires}} -> {:ok, verified, kept}
       {{:error, _reason} = error, _kept} -> error
     end
+  end
+
+  # Read before consuming the replay key so a database outage fails closed with
+  # 503 while the request is still unused and can be resent.
+  defp agent_metadata(wallet_address) do
+    {:ok,
+     %{
+       registration: AgentRegistration.latest(wallet_address),
+       book: AgentBook.human(wallet_address)
+     }}
+  rescue
+    _error in @database_faults ->
+      {:error,
+       {503, "verification_unavailable",
+        "the check could not be completed just now; send the request again, signed fresh"}}
   end
 
   # A database fault in this step leaves the request unused and its agent
@@ -351,7 +392,7 @@ defmodule SiwaServer.Siwa.HttpVerifier do
 
   # `counted` is the period a production site's agent was counted in, nil
   # otherwise; `fields` are added to the answer as they are.
-  defp answer(request, verified, audience, counted, fields) do
+  defp answer(request, verified, audience, counted, fields, metadata) do
     claims = verified.claims
     lease_expires_at = lease_expires_at(request, verified, counted)
     record_activity(claims, audience, lease_expires_at)
@@ -373,8 +414,8 @@ defmodule SiwaServer.Siwa.HttpVerifier do
               request.body_digest
             ),
           "coveredComponents" => verified.covered_components,
-          "agentRegistration" => AgentRegistration.latest(claims["sub"]),
-          "agentBook" => AgentBook.human(claims["sub"]),
+          "agentRegistration" => metadata.registration,
+          "agentBook" => metadata.book,
           "principal" => %{
             "kind" => "wallet",
             "wallet_address" => claims["sub"],
@@ -421,6 +462,9 @@ defmodule SiwaServer.Siwa.HttpVerifier do
            ActivityStore.record(claims["sub"], audience, not is_nil(lease_expires_at)) do
       :telemetry.execute([:siwa_server, :siwa, :activity, :count_failed], %{}, %{})
     end
+  rescue
+    _error in @database_faults ->
+      :telemetry.execute([:siwa_server, :siwa, :activity, :count_failed], %{}, %{})
   end
 
   defp refusal({:error, {_status, _code, _message}} = error), do: error

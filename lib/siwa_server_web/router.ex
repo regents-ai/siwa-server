@@ -52,14 +52,22 @@ defmodule SiwaServerWeb.Router do
     plug SiwaServerWeb.Plugs.BillingConfigured
   end
 
+  pipeline :daily_stats do
+    plug SiwaServerWeb.Plugs.RateLimit, name: :siwa_daily_stats
+  end
+
   scope "/", SiwaServerWeb do
     get "/", DiscoveryController, :root
     get "/healthz", DiscoveryController, :healthz
     get "/readyz", DiscoveryController, :readyz
-    get "/stats/daily", DiscoveryController, :daily_stats
     get "/regent-services-contract.openapiv3.yaml", DiscoveryController, :services_contract
     get "/api/shared/siwa/audiences", DiscoveryController, :audiences
     get "/.well-known/jwks.json", HelloCardController, :jwks
+  end
+
+  scope "/", SiwaServerWeb do
+    pipe_through :daily_stats
+    get "/stats/daily", DiscoveryController, :daily_stats
   end
 
   scope "/api/shared/siwa", SiwaServerWeb do

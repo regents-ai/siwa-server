@@ -45,7 +45,10 @@ defmodule SiwaServer.Billing.WebhookQuarantine do
   def quarantine(source, raw_body, [signature_header], opts)
       when is_binary(source) and is_binary(raw_body) and
              byte_size(raw_body) in 1..@max_body_bytes do
-    if Notice.well_formed_signature?(signature_header) do
+    now = Keyword.get(opts, :now, System.os_time(:second))
+
+    if Notice.well_formed_signature?(signature_header, now) and
+         Notice.actionable_payload?(raw_body) do
       reason = Keyword.get(opts, :reason, "signature_invalid")
       max_pending = Keyword.get(opts, :max_pending, @max_pending)
       digest = :crypto.hash(:sha256, signature_header <> "\n" <> raw_body)

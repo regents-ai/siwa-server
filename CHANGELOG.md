@@ -5,8 +5,42 @@ a release moves those lines under its date. Which version and commit each releas
 
 ## Unreleased
 
-- **SIWA v3 Stage 2 additive post-quantum credentials & dual JWKS.** Add additive `agent_credentials` and `pq_enrollment_challenges` tables (`20261128120000_create_siwa_pq_credentials`), dual Proof-of-Possession ML-DSA-65 enrollment endpoints (`POST /api/shared/siwa/pq/enroll-challenge`, `POST /api/shared/siwa/pq/enroll`), expired PQ challenge cleanup in `SiwaServer.Siwa.CleanupWorker`, and opt-in `SIWA_CARD_PQ_KEYS` AKP (`ML-DSA-65`) support in `SiwaServer.HelloCard` (inactive when unset so v2 JWKS and sign-in stay byte-for-byte unchanged).
-- **SIWA v3 Stage 0 runtime prerequisite (Debian Trixie / OpenSSL 3.5+).** Upgrade `Dockerfile` from `debian:bookworm-20261020-slim` (OpenSSL 3.0) to `hexpm/elixir:1.20.5-erlang-29.1.2-debian-trixie-20261027-slim` and `debian:trixie-20261027-slim`, and assert native `:mldsa65` availability via `SiwaServer.Release.verify_pqc_runtime!/0` during image build. No sign-in endpoints, headers, or database tables change.
+- **Permanent daily figures & outage protection (`/stats/daily`).** Added additive tables `siwa_daily_stats` and `siwa_seen_wallets` (`20261209220000_create_siwa_daily_stats`), backfilled from the existing 30-day `siwa_agent_daily_activity` rows and rolled up before every cleanup deletion so 90-day daily values and all-time request/wallet totals no longer reset after 30 days. `SiwaServer.DailyStats` now serves fresh reads from read-concurrent ETS, returns `503 stats_unavailable` (never fabricated zeros) when cold during a database outage with a 15 s retry backoff, and `GET /stats/daily` is rate-limited at 120 req/min per IP.
+- **Fail-closed database outage handling & transactional enrollment.** Database faults now return `503` instead of `422 hosted_request_refused` in hosted signing or unhandled `500` crashes in wallet sign-in, AgentBook, registration, audience lookup, and HTTP verification; `HttpVerifier` reads `agentRegistration` and `agentBook` before consuming the single-use replay key and isolates `ActivityStore.record/3` faults so a verified check never crashes after replay is spent. `PostQuantum.Credentials.enroll/1` now consumes the one-time challenge and inserts the credential inside one transaction (and dumps `challenge.id` as binary UUID for `Repo.query/3`).
+- **Registration, billing, raw-body, and cleanup reliability.**
+  - `AgentRegistration` validates and normalizes `wallet_address` through `RegentChain.Address.normalize/1` during request casting so bad EIP-55 checksums or the zero address return `400 invalid_request` instead of raising `ArgumentError`; `check_owners/0` now runs concurrently (max 8) under `SiwaServer.TaskSupervisor`.
+  - `HttpVerifier.verify/2` now refuses unknown keyless audiences with `403 wallet_audience_disabled` instead of `401 http_signature_invalid` ("signed request is for another site").
+  - `RawBody` matches on `conn.path_info` and accumulates chunked reads so trailing slashes (e.g. `POST /api/shared/siwa/hello-card/`) never crash with missing `raw_body`.
+  - `Billing.Subscription.sync/2` no longer crashes when a Stripe subscription does not carry the configured `STRIPE_PRICE_ID` (falls back cleanly and logs/emits telemetry instead of dropping updates after 10 Oban retries); `Billing.period_to_count/1` advances across multiple missed months in one step instead of returning one `402 billing_required` per missed month.
+  - `WebhookQuarantine` rejects stale/out-of-window timestamps and non-actionable JSON payloads, and `StripeWebhookController` rate-limits quarantine writes per IP (`10/min`) so strangers cannot fill the 500-row quarantine store.
+  - `CleanupWorker` isolates each cleanup category so one kind failing never skips the remaining kinds that minute.
+- **Dockerfile runtime fixes.** `Dockerfile` now copies `rel/` into the build stage so `rel/vm.args.eex` (`+sbwt none`, `+sbwtdcpu none`, `+sbwtdio none`) is actually packaged into the release, asserts `+sbwt none` at build time, and reads the release version from `/app/releases/start_erl.data` instead of hardcoding `0.1.0`. Updated `fly.toml` concurrency comment to match the `1,024 MB` machine size.
+- **Agent clients 2.14 (`siwa_agent.py`, `siwa-agent.mjs`), site helpers (`siwa-site.mjs`, `siwa_site.py`), and Phoenix demo site.**
+  - `register-agent` prints the Base transaction hash and shell-safe `--tx-hash` follow-up command immediately on broadcast and preserves them on any reporting failure or timeout; `SiwaServerWeb.Help` warns never to resend without `--tx-hash`.
+  - Both clients use POSIX single-quoting for printed `--tx-hash` commands, lock `key-helper` transaction signing strictly to zero-value Base ERC-8004 `register(string)` calls (with a 64 KiB frame cap in Python too), unlock Touch ID before starting the 2-minute signed-request window, distinguish HTTP timeouts from network blocks and local argument mistakes, ignore stray files like `.DS_Store` in `whoami`, invalidate cached receipts when `chain_id` changes, avoid duplicating custom `Content-Type` headers, validate `--header NAME=VALUE` and URLs cleanly, and include Base's L1 data fee (`GasPriceOracle.getL1FeeUpperBound`) in the gas balance check.
+  - `siwa-site.mjs` guards `realpathSync(process.argv[1])` so importing it from an extensionless entrypoint (`node server`) never crashes; both `siwa_site.py` and `siwa-site.mjs` cleanly refuse requests with a missing `Host` header (`400`) instead of crashing.
+  - `examples/phoenix` (`SiwaDemoWeb.AgentAuth` / `SiwaDemo.SiwaClient`) treats `400` broker responses as site-side `503`s instead of blaming the agent, and preserves `Retry-After` on `503`s.
+
+## 9 December 2026, Edge tarpit site-lockout fix and LiveView security update
+
+- **Edge tarpit site-to-service exemption (`v123`).** Exempted site-to-service routes (`POST /api/shared/siwa/{http-verify,activity,hosted}`, `/api/control/v1/*`, and `POST /api/stripe/webhook`) from `ScannerTarpit`'s `90/60s` `400`/`401`/`404` status-burst ban bucket so junk agent requests sent through a site cannot ban the site's server IP; heavy malformed-UTF-8 and recon-probe protection remains active everywhere.
+- **Security advisory (`v122`).** Upgraded transitive `phoenix_live_view` from `1.2.15` to `1.2.16` (EEF-CVE-2026-144442).
+
+## 8 December 2026, Edge tarpit, readiness, daily stats, and split migration DB
+
+- **Split migration DB URL (`v120`–`v121`).** `config/runtime.exs` now uses `MIGRATION_DATABASE_URL` when `SIWA_RELEASE_COMMAND=migrate`, falling back to `DATABASE_URL`.
+- **Daily stats endpoint (`v119`).** Added cached public `GET /stats/daily` aggregate endpoint (`SiwaServer.DailyStats`) for the Regents System Status North Star board.
+- **Readiness resilience (`v118`).** Configured idle connection eviction on `SiwaServer.Finch` and transient RPC retry on `/readyz`.
+- **ETS Edge ScannerTarpit (`v116`–`v117`).** Added ETS sliding-window `SiwaServerWeb.Plugs.ScannerTarpit` plug and `siwa_server.scanner_tarpit.blocked.total` Prometheus counter with separate heavy (`6/60s` malformed UTF-8 / recon probes) and burst (`90/60s` `400`/`401`/`404`) buckets.
+
+## 6 December 2026, Fail-closed boundary hardening
+
+- **Boundary hardening (`v115`).** Added `:siwa_pq_enroll` to `@address_keyed` and case-insensitive agent header matching in `RateLimit`, rejected duplicate `Authorization` / `x-siwa-audience` / forwarded signed headers, switched `HttpVerifier.verify_own/2` to fail-closed `503` on DB faults, failed closed when `SIWA_CARD_PQ_KEYS` is set without `:mldsa65`, redacted raw upstream JSON-RPC and exception text from public errors, added `"receipt"` and `"signature"` to `:filter_parameters`, tightened regex anchors to `\A...\z`, guarded `Billing.Invoices` quantities, and added strict audience path validation plus a 64 KiB frame cap in the agent clients.
+
+## 30 November 2026, SIWA v3 post-quantum foundation
+
+- **SIWA v3 Stage 2 additive post-quantum credentials & dual JWKS (`v114`).** Added additive `agent_credentials` and `pq_enrollment_challenges` tables (`20261128120000_create_siwa_pq_credentials`), dual Proof-of-Possession ML-DSA-65 enrollment endpoints (`POST /api/shared/siwa/pq/enroll-challenge`, `POST /api/shared/siwa/pq/enroll`), expired PQ challenge cleanup in `SiwaServer.Siwa.CleanupWorker`, and opt-in `SIWA_CARD_PQ_KEYS` AKP (`ML-DSA-65`) support in `SiwaServer.HelloCard` (inactive when unset so v2 JWKS and sign-in stay byte-for-byte unchanged).
+- **SIWA v3 Stage 0 runtime prerequisite (Debian Trixie / OpenSSL 3.5+).** Upgraded `Dockerfile` from `debian:bookworm-20261020-slim` (OpenSSL 3.0) to `hexpm/elixir:1.20.5-erlang-29.1.2-debian-trixie-20261027-slim` and `debian:trixie-20261027-slim`, and asserted native `:mldsa65` availability during image build. No sign-in endpoints, headers, or database tables change.
 
 ## 29 November 2026, Runtime hardening and minimal /readyz
 

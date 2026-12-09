@@ -3,9 +3,9 @@ defmodule SiwaServer.Siwa.CleanupWorker do
   Removes expired nonce, replay, activity and rate limit rows. Oban's cron queues it once a
   minute on the `cleanup` queue. Each kind is removed a batch at a time until a
   batch comes back short, at most 20 batches a run; what is left waits for
-  the next minute. A failed run is left to the next minute too. Only one job
-  exists at a time: a minute's job is dropped while an earlier one is still
-  waiting or running.
+  the next minute. Each kind runs independently so one kind failing never skips
+  the others that minute. Only one job exists at a time: a minute's job is
+  dropped while an earlier one is still waiting or running.
   """
 
   use Oban.Worker,
@@ -13,11 +13,14 @@ defmodule SiwaServer.Siwa.CleanupWorker do
     max_attempts: 1,
     unique: [period: :infinity, states: :incomplete]
 
+  require Logger
+
   alias SiwaServer.PostQuantum.Credentials
   alias SiwaServer.RateLimiter
   alias SiwaServer.Siwa.{ActivityStore, Challenge, ReplayStore}
 
   @max_batches 20
+  @database_faults [DBConnection.ConnectionError, Postgrex.Error]
 
   @impl Oban.Worker
   def perform(%Oban.Job{}) do
@@ -29,24 +32,40 @@ defmodule SiwaServer.Siwa.CleanupWorker do
   def cleanup_once(now, limit) do
     started_at = System.monotonic_time()
 
+    tasks = [
+      {:nonce_count, &Challenge.cleanup_expired/1},
+      {:pq_challenge_count, &Credentials.cleanup_expired_challenges/1},
+      {:replay_count, &ReplayStore.cleanup_expired/1},
+      {:activity_count, &ActivityStore.cleanup_expired(now, &1)},
+      {:rate_limit_count, &RateLimiter.cleanup_expired/1}
+    ]
+
+    {counts, errors} =
+      Enum.reduce(tasks, {%{}, []}, fn {key, cleanup}, {counts_acc, errors_acc} ->
+        case safe_drain(cleanup, limit) do
+          {:ok, count} ->
+            {Map.put(counts_acc, key, count), errors_acc}
+
+          {:error, reason} ->
+            Logger.warning("siwa cleanup failed kind=#{key} reason=#{inspect(reason)}")
+            {Map.put(counts_acc, key, 0), [{key, reason} | errors_acc]}
+        end
+      end)
+
     result =
-      with {:ok, nonce_count} <- drain(&Challenge.cleanup_expired/1, limit),
-           {:ok, pq_challenge_count} <- drain(&Credentials.cleanup_expired_challenges/1, limit),
-           {:ok, replay_count} <- drain(&ReplayStore.cleanup_expired/1, limit),
-           {:ok, activity_count} <- drain(&ActivityStore.cleanup_expired(now, &1), limit),
-           {:ok, rate_limit_count} <- drain(&RateLimiter.cleanup_expired/1, limit) do
-        {:ok,
-         %{
-           nonce_count: nonce_count,
-           pq_challenge_count: pq_challenge_count,
-           replay_count: replay_count,
-           activity_count: activity_count,
-           rate_limit_count: rate_limit_count
-         }}
+      case Enum.reverse(errors) do
+        [] -> {:ok, counts}
+        failed -> {:error, failed}
       end
 
-    emit_cleanup_telemetry(result, started_at)
+    emit_cleanup_telemetry(counts, result, started_at)
     result
+  end
+
+  defp safe_drain(cleanup, limit) do
+    drain(cleanup, limit)
+  rescue
+    error in @database_faults -> {:error, error.__struct__}
   end
 
   defp drain(cleanup, limit, batches \\ @max_batches, removed \\ 0)
@@ -60,23 +79,9 @@ defmodule SiwaServer.Siwa.CleanupWorker do
     end
   end
 
-  defp emit_cleanup_telemetry(result, started_at) do
+  defp emit_cleanup_telemetry(counts, result, started_at) do
     duration = System.monotonic_time() - started_at
-
-    measurements =
-      case result do
-        {:ok, counts} ->
-          Map.merge(%{duration: duration}, counts)
-
-        {:error, _reason} ->
-          %{
-            duration: duration,
-            nonce_count: 0,
-            replay_count: 0,
-            activity_count: 0,
-            rate_limit_count: 0
-          }
-      end
+    measurements = Map.put(counts, :duration, duration)
 
     metadata =
       case result do

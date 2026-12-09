@@ -26,6 +26,7 @@ RUN mix deps.compile
 
 COPY lib lib
 COPY priv priv
+COPY rel rel
 
 RUN mix compile
 RUN mix release
@@ -49,7 +50,10 @@ COPY --from=build --chown=nobody:root /app/_build/prod/rel/siwa_server ./
 
 USER nobody
 
-# Fail the image build immediately if the bundled ERTS + OpenSSL 3.5+ NIF loses native FIPS 204 ML-DSA-65.
-RUN /app/erts-*/bin/erl -noshell -boot /app/releases/0.1.0/start_clean -boot_var RELEASE_LIB /app/lib -eval 'case lists:member(mldsa65, crypto:supports(public_keys)) of true -> io:format("mldsa65_runtime_ok~n"), halt(0); false -> halt(1) end.'
+# Fail the image build immediately if the bundled ERTS + OpenSSL 3.5+ NIF loses
+# native FIPS 204 ML-DSA-65 or if rel/vm.args.eex (+sbwt none) was omitted.
+RUN read -r _erts_vsn rel_vsn < /app/releases/start_erl.data && \
+    grep -q "+sbwt none" "/app/releases/${rel_vsn}/vm.args" && \
+    /app/erts-*/bin/erl -noshell -boot "/app/releases/${rel_vsn}/start_clean" -boot_var RELEASE_LIB /app/lib -eval 'case lists:member(mldsa65, crypto:supports(public_keys)) of true -> io:format("mldsa65_runtime_ok~n"), halt(0); false -> halt(1) end.'
 
 CMD ["/app/bin/siwa_server", "start"]

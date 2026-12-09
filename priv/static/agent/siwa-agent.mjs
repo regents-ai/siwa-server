@@ -241,7 +241,12 @@ const SIWA_CONTRACT = {
   ]
 };
 // END SIWA CONTRACT
-const USER_AGENT = "siwa-agent-client/2.13 (node)";
+const USER_AGENT = "siwa-agent-client/2.14 (node)";
+const HTTP_TIMEOUT_MS = 30_000;
+const ERC8004_BASE_REGISTRY = "0x8004a169fb4a3325136eb29fa0ceb6d2e539a432";
+const REGISTER_STRING_SELECTOR = "0xf2c298be";
+const BASE_GAS_PRICE_ORACLE = "0x420000000000000000000000000000000000000f";
+const GET_L1_FEE_UPPER_BOUND_SELECTOR = "0xf1c7a58b";
 const ADDRESS_PATTERN = /^0x[0-9a-fA-F]{40}$/;
 // A practice site's origin as the sign-in server lists it, http://localhost:PORT, then any path.
 const PRACTICE_ADDRESS = /^http:\/\/localhost:[1-9][0-9]{0,4}(?:[/?#]|$)/;
@@ -1117,21 +1122,31 @@ $("go").onclick = async () => {
 class SiwaError extends Error {}
 
 class Unreachable extends Error {
-  constructor(host, reason) {
-    super(`could not reach ${host}: ${reason}`);
-    this.hint = networkHint(host);
+  constructor(host, reason, { timedOut = false } = {}) {
+    super(`${timedOut ? "timed out waiting for" : "could not reach"} ${host}: ${reason}`);
+    this.host = host;
+    this.timedOut = timedOut;
+    this.hint = networkHint(host, { timedOut });
   }
 }
 
-// What to do when a host cannot be reached, shaped by the harness this runs in.
-function networkHint(host) {
-  const steps = [
-    `Find out why before you retry: run \`curl -sv https://${host}/ -o /dev/null\` and show your person`,
-    `the address ${host} resolves to and what happened. If curl also hangs, or its connection is closed`,
-    `with no answer, your network blocks ${host}; retrying will not help. If curl gets an answer and this`,
-    `client still cannot reach ${host}, your network lets curl through but not this client: show your`,
-    "person both results.",
-  ];
+// What to do when a host cannot be reached or times out, shaped by the harness this runs in.
+function networkHint(host, { timedOut = false } = {}) {
+  const steps = timedOut
+    ? [
+        `The request to ${host} timed out before an answer arrived, so it may already have landed`,
+        "(a pairing code may have been spent, or a write or transaction may have taken effect).",
+        "Check whether it landed before retrying.",
+        `If timeouts keep happening, run \`curl -sv https://${host}/ -o /dev/null\` and show your person`,
+        `the address ${host} resolves to and what happened.`,
+      ]
+    : [
+        `Find out why before you retry: run \`curl -sv https://${host}/ -o /dev/null\` and show your person`,
+        `the address ${host} resolves to and what happened. If curl also hangs, or its connection is closed`,
+        `with no answer, your network blocks ${host}; retrying will not help. If curl gets an answer and this`,
+        `client still cannot reach ${host}, your network lets curl through but not this client: show your`,
+        "person both results.",
+      ];
   if (`https://${host}` === DEFAULT_BROKER) {
     steps.push(`If your network blocks ${host}, the same SIWA server answers at ${FLY_BROKER}: set SIWA_BROKER=${FLY_BROKER} for every command.`);
   }
@@ -1141,6 +1156,10 @@ function networkHint(host) {
     steps.push(`Claude Code's sandbox may keep this command off the network: ask your person to allow ${host}.`);
   }
   return steps.join(" ");
+}
+
+function shellQuote(value) {
+  return `'${String(value).replaceAll("'", "'\\''")}'`;
 }
 
 function settings() {
@@ -1194,17 +1213,51 @@ function cardPath(config, audience) {
   return join(config.home, "cards", `${safeAudienceName(audience)}.json`);
 }
 
+function parseHttpUrl(url) {
+  if (typeof url !== "string" || /[\s\u0000-\u001f]/.test(url)) {
+    throw new SiwaError(`invalid URL: ${url}`);
+  }
+  let parsed;
+  try {
+    parsed = new URL(url);
+  } catch {
+    throw new SiwaError(`invalid URL: ${url}`);
+  }
+  if (!["http:", "https:"].includes(parsed.protocol) || !parsed.hostname) {
+    throw new SiwaError(`invalid URL: ${url}`);
+  }
+  return parsed;
+}
+
 async function httpJson(method, url, body, headers = {}) {
-  const init = { method, headers: { accept: "application/json", "user-agent": USER_AGENT, ...headers } };
+  const parsedUrl = parseHttpUrl(url);
+  const lowerNames = new Set(Object.keys(headers).map((name) => name.toLowerCase()));
+  const mergedHeaders = { ...headers };
+  if (!lowerNames.has("accept")) mergedHeaders.accept = "application/json";
+  if (!lowerNames.has("user-agent")) mergedHeaders["user-agent"] = USER_AGENT;
+  const init = { method, headers: mergedHeaders, signal: AbortSignal.timeout(HTTP_TIMEOUT_MS) };
   if (body !== undefined) {
     init.body = body;
-    init.headers["content-type"] ??= "application/json";
+    if (!lowerNames.has("content-type")) init.headers["content-type"] = "application/json";
   }
-  const { status, text } = await fetch(url, init)
-    .then(async (response) => ({ status: response.status, text: await response.text() }))
-    .catch((error) => {
-      throw new Unreachable(new URL(url).hostname, error.cause?.code ?? error.cause?.message ?? error.message);
-    });
+  let status;
+  let text;
+  try {
+    const response = await fetch(url, init);
+    status = response.status;
+    text = await response.text();
+  } catch (error) {
+    const timedOut =
+      error?.name === "TimeoutError" ||
+      error?.name === "AbortError" ||
+      error?.cause?.code === "UND_ERR_HEADERS_TIMEOUT" ||
+      error?.cause?.code === "UND_ERR_BODY_TIMEOUT";
+    const networkFailure = timedOut || error?.cause !== undefined || error?.message === "fetch failed";
+    if (!networkFailure) {
+      throw new SiwaError(`invalid request: ${error?.message ?? error}`);
+    }
+    throw new Unreachable(parsedUrl.hostname, error.cause?.code ?? error.cause?.message ?? error.message, { timedOut });
+  }
   let parsed;
   try {
     parsed = JSON.parse(text);
@@ -1215,6 +1268,9 @@ async function httpJson(method, url, body, headers = {}) {
 }
 
 function originOf(url) {
+  if (typeof url !== "string" || /[\s\u0000-\u001f]/.test(url)) {
+    throw new SiwaError(`${url} is not an https address`);
+  }
   let parsed;
   try {
     parsed = new URL(url);
@@ -1248,6 +1304,7 @@ async function audienceFor(config, url) {
 
 // The audience a request to `url` signs for: the handle of a practice site at http://localhost:PORT, else the site's own.
 async function requestAudience(config, url, handle) {
+  parseHttpUrl(url);
   if (handle === undefined) return audienceFor(config, url);
   if (!PRACTICE_ADDRESS.test(url)) throw new SiwaError(`--handle is for a practice site at http://localhost:PORT, not ${url}`);
   return handle;
@@ -1430,8 +1487,31 @@ async function signMessageWith(privateKey, text) {
   return privateKeyToAccount(privateKey).signMessage({ message: text });
 }
 
-// Sign a Base transaction given as 0x quantities (chainId, nonce, gas, fees, value) and 0x hex (to, data).
+function validateRegistrationTransaction(transaction) {
+  if (!transaction || typeof transaction !== "object" || Array.isArray(transaction)) {
+    throw new Error("transaction must be an object");
+  }
+  const txChain = Number(BigInt(transaction.chainId));
+  const to = String(transaction.to ?? "").toLowerCase();
+  const value = BigInt(transaction.value);
+  const data = String(transaction.data ?? "").toLowerCase();
+  if (txChain !== CHAINS.base) {
+    throw new Error(`only Base (chainId ${CHAINS.base}) registration transactions are allowed`);
+  }
+  if (to !== ERC8004_BASE_REGISTRY) {
+    throw new Error("only the Base ERC-8004 agent registry contract is allowed");
+  }
+  if (value !== 0n) {
+    throw new Error("only zero-value registration transactions are allowed");
+  }
+  if (!data.startsWith(REGISTER_STRING_SELECTOR) || data.length < 10 || data.length % 2 !== 0 || !/^0x[0-9a-f]+$/.test(data)) {
+    throw new Error("only ERC-8004 register(string) calls are allowed");
+  }
+}
+
+// Sign a Base ERC-8004 registration transaction given as 0x quantities and 0x hex.
 async function signTransactionWith(privateKey, transaction) {
+  validateRegistrationTransaction(transaction);
   const { privateKeyToAccount } = await import("viem/accounts");
   return privateKeyToAccount(privateKey).signTransaction({
     type: "eip1559",
@@ -1484,7 +1564,9 @@ function runSigner(command, text) {
 
 function loadReceipt(config, key, audience) {
   const receipt = loadJson(receiptPath(config, audience));
-  return receipt && receipt.address === key.address ? receipt : null;
+  if (!receipt || receipt.address !== key.address) return null;
+  if ((receipt.chain_id ?? CHAINS.base) !== chainId(key)) return null;
+  return receipt;
 }
 
 function receiptIsFresh(receipt) {
@@ -1511,6 +1593,7 @@ async function signIn(config, key, audience) {
   const data = verified.body.data;
   const receipt = {
     address: key.address,
+    chain_id: data.chainId ?? chainId(key),
     audience,
     receipt: data.receipt,
     receipt_expires_at: data.receiptExpiresAt,
@@ -1537,7 +1620,9 @@ function signatureParam(value) {
 
 // Build the SIWA signed-request headers for one request from SIWA_CONTRACT. Each call signs fresh.
 async function signedHeaders(key, receipt, method, url, body) {
-  const parsed = new URL(url);
+  // Ensure Touch ID unlock completes before starting the 2-minute signature lifetime.
+  if (key.locked) await unlocked(key, { op: "address" });
+  const parsed = parseHttpUrl(url);
   const created = Math.floor(Date.now() / 1000);
   const sources = {
     method: method.toLowerCase(),
@@ -1705,8 +1790,17 @@ function parseRequestArgs(args) {
   for (let index = 0; index < rest.length; index += 1) {
     if (rest[index] === "--body") body = Buffer.from(rest[++index] ?? "", "utf8");
     else if (rest[index] === "--header") {
-      const [name, ...value] = (rest[++index] ?? "").split("=");
-      extra[name] = value.join("=");
+      const pair = rest[++index];
+      if (pair === undefined || !pair.includes("=")) {
+        throw new SiwaError(`--header must be NAME=VALUE, got ${JSON.stringify(pair ?? "")}`);
+      }
+      const sep = pair.indexOf("=");
+      const name = pair.slice(0, sep).trim();
+      const value = pair.slice(sep + 1);
+      if (!name || /[\r\n]/.test(name) || /[\r\n]/.test(value)) {
+        throw new SiwaError(`invalid --header ${JSON.stringify(pair)}`);
+      }
+      extra[name] = value;
     } else throw new SiwaError(`unknown argument ${rest[index]}`);
   }
   return { method: method.toUpperCase(), url, body, extra, handle };
@@ -1856,7 +1950,14 @@ async function whoami(config) {
   const signedIn = existsSync(receiptsDir)
     ? readdirSync(receiptsDir)
         .sort()
-        .map((name) => loadReceipt(config, key, name.replace(/\.json$/, "")))
+        .filter((name) => name.endsWith(".json") && AUDIENCE_NAME.test(name.slice(0, -5)))
+        .map((name) => {
+          try {
+            return loadReceipt(config, key, name.slice(0, -5));
+          } catch {
+            return null;
+          }
+        })
         .filter(receiptIsFresh)
         .map((receipt) => ({ site: receipt.audience, until: receipt.receipt_expires_at }))
     : [];
@@ -1883,6 +1984,17 @@ async function whoami(config) {
   );
 }
 
+async function estimateBaseL1Fee(chain, dataHex) {
+  try {
+    const unsignedSize = BigInt(Buffer.from(String(dataHex).replace(/^0x/, ""), "hex").length + 120);
+    const callData = `${GET_L1_FEE_UPPER_BOUND_SELECTOR}${unsignedSize.toString(16).padStart(64, "0")}`;
+    const { data } = await chain.call({ to: BASE_GAS_PRICE_ORACLE, data: callData });
+    return data ? BigInt(data) : 0n;
+  } catch {
+    return 0n;
+  }
+}
+
 // Sign the registration with this client's key and send it on Base; the wallet pays the gas.
 async function sendRegistration(config, key, step) {
   const { createPublicClient, http } = await import("viem");
@@ -1891,10 +2003,12 @@ async function sendRegistration(config, key, step) {
   const call = { account: step.from, to: step.to, data: step.data, value: BigInt(step.value) };
   const gas = ((await chain.estimateGas(call)) * 6n) / 5n;
   const { maxFeePerGas, maxPriorityFeePerGas } = await chain.estimateFeesPerGas();
+  const l1Fee = await estimateBaseL1Fee(chain, step.data);
+  const maxCost = gas * maxFeePerGas + l1Fee;
   const balance = await chain.getBalance({ address: step.from });
-  if (balance < gas * maxFeePerGas) {
+  if (balance < maxCost) {
     throw new SiwaError(
-      `${step.from} holds ${balance} wei on Base; the registration needs up to ${gas * maxFeePerGas} wei of ETH on Base for gas. ` +
+      `${step.from} holds ${balance} wei on Base; the registration needs up to ${maxCost} wei of ETH on Base for gas and L1 data fee. ` +
         "Ask your person to send a little ETH on Base to that address, then run this again.",
     );
   }
@@ -1922,6 +2036,19 @@ async function waitForRegistration(config, profile, txHash) {
   }
 }
 
+function registerFollowupCommand({ name, description, image }, txHash) {
+  const parts = [
+    "node siwa-agent.mjs register-agent",
+    "--name",
+    shellQuote(name),
+    "--description",
+    shellQuote(description),
+  ];
+  if (image) parts.push("--image", shellQuote(image));
+  parts.push("--tx-hash", shellQuote(txHash));
+  return parts.join(" ");
+}
+
 async function registerAgent(config, args) {
   const usage = 'register-agent --name NAME --description "WHAT YOU DO" [--image HTTPS_URL] [--tx-hash HASH]';
   const name = required(takeOption(args, "--name"), usage);
@@ -1935,13 +2062,12 @@ async function registerAgent(config, args) {
   if (result.status !== 200 || result.body?.code !== "registration_step") return printResponse(result);
   const step = result.body.data;
   if (key.signer) {
-    const same = `--name ${JSON.stringify(name)} --description ${JSON.stringify(description)}${image ? ` --image ${JSON.stringify(image)}` : ""}`;
     return console.log(
       JSON.stringify(
         {
           step,
-          send: `cast send ${step.to} 'register(string)' '${step.agentUri}' --rpc-url ${config.baseRpc} --account agent`,
-          then: `node siwa-agent.mjs register-agent ${same} --tx-hash 0xTRANSACTION_HASH`,
+          send: `cast send ${shellQuote(step.to)} 'register(string)' ${shellQuote(step.agentUri)} --rpc-url ${shellQuote(config.baseRpc)} --account agent`,
+          then: registerFollowupCommand({ name, description, image }, "0xTRANSACTION_HASH"),
           note: "Send this one transaction from your wallet on Base with your wallet tool, then report its hash with the `then` command.",
         },
         null,
@@ -1949,7 +2075,46 @@ async function registerAgent(config, args) {
       ),
     );
   }
-  return printResponse(await waitForRegistration(config, profile, await sendRegistration(config, key, step)));
+  const sentHash = await sendRegistration(config, key, step);
+  const followup = registerFollowupCommand({ name, description, image }, sentHash);
+  console.error(
+    JSON.stringify({
+      txHash: sentHash,
+      status: "sent",
+      then: followup,
+      note: "Registration transaction sent on Base. If reporting fails, run the `then` command with this hash; never run register-agent without --tx-hash again.",
+    }),
+  );
+  let outcome;
+  try {
+    outcome = await waitForRegistration(config, profile, sentHash);
+  } catch (error) {
+    const hint =
+      error instanceof Unreachable
+        ? `The registration transaction was already sent on Base (${sentHash}); do not send a second one. Once the server is reachable, run the \`then\` command. ${error.hint}`
+        : `The registration transaction was already sent on Base (${sentHash}); do not send a second one. Report it with the \`then\` command.`;
+    console.error(JSON.stringify({ error: error.message, txHash: sentHash, then: followup, hint }));
+    process.exitCode = error instanceof Unreachable ? 3 : 2;
+    return;
+  }
+  if (outcome.status >= 400 || outcome.body?.code === "registration_pending") {
+    console.log(
+      JSON.stringify(
+        {
+          status: outcome.status,
+          txHash: sentHash,
+          then: followup,
+          note: "Registration transaction was already sent on Base; do not send a second one. Report this hash with the `then` command.",
+          body: outcome.body,
+        },
+        null,
+        2,
+      ),
+    );
+    if (outcome.status >= 400) process.exitCode = 1;
+    return;
+  }
+  return printResponse(outcome);
 }
 
 async function linkAgent(config, args) {

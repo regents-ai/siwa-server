@@ -42,8 +42,8 @@ kill_timeout = "60s"
   processes = ["app"]
 
   # At most 200 requests reach each machine at once; Fly holds the rest.
-  # A 64 KB body can still cost a few MB to decode, so 200 at once is under
-  # 1 GB, inside each 2 GB machine.
+  # A 64 KB body can still cost a few MB to decode, so 200 at once stays
+  # within each 1,024 MB machine alongside the BEAM and connection pools.
   [http_service.concurrency]
     type = "requests"
     hard_limit = 200

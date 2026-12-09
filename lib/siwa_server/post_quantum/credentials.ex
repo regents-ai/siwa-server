@@ -157,8 +157,7 @@ defmodule SiwaServer.PostQuantum.Credentials do
          :ok <- ensure_challenge_current(challenge, req.message),
          :ok <- verify_enrollment_pop(req.message, req.pq_signature, challenge.public_key),
          {:ok, ecc_method} <- verify_wallet_sig(challenge, req.message, req.ecc_signature),
-         :ok <- consume_challenge(challenge),
-         {:ok, credential} <- insert_credential(challenge) do
+         {:ok, credential} <- consume_and_enroll(challenge) do
       {:ok,
        %{
          "code" => "pq_credential_enrolled",
@@ -407,6 +406,14 @@ defmodule SiwaServer.PostQuantum.Credentials do
     end
   end
 
+  defp consume_and_enroll(challenge) do
+    Repo.transact(fn ->
+      with :ok <- consume_challenge(challenge) do
+        insert_credential(challenge)
+      end
+    end)
+  end
+
   # Fixed SQL text with bound parameters; re-checks expiry via clock_timestamp().
   # sobelow_skip ["SQL.Query"]
   defp consume_challenge(challenge) do
@@ -422,7 +429,12 @@ defmodule SiwaServer.PostQuantum.Credentials do
 
     case Repo.query(
            query,
-           [challenge.id, challenge.nonce, challenge.subject, challenge.pq_key_id],
+           [
+             Ecto.UUID.dump!(challenge.id),
+             challenge.nonce,
+             challenge.subject,
+             challenge.pq_key_id
+           ],
            log: false
          ) do
       {:ok, %{rows: [[true]]}} ->
@@ -481,5 +493,5 @@ defmodule SiwaServer.PostQuantum.Credentials do
   defp unavailable,
     do:
       {:error,
-       {500, "pq_enrollment_unavailable", "post-quantum credential enrollment is unavailable"}}
+       {503, "pq_enrollment_unavailable", "post-quantum credential enrollment is unavailable"}}
 end
