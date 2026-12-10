@@ -25,7 +25,7 @@ defmodule SiwaServer.Repo.Migrations.DropLegacySharedIdentityTables do
 
         IF to_regclass('regent_guard.protected_tables') IS NOT NULL THEN
           DELETE FROM regent_guard.protected_tables
-          WHERE qualified = 'public.shared_identity_records';
+          WHERE name = 'public.shared_identity_records';
         END IF;
       END IF;
     END
