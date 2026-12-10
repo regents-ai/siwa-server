@@ -108,7 +108,7 @@ else
   failed=1
 fi
 
-hdrs="$(curl -fsSI --max-time 10 "https://$host/")" || hdrs=""
+hdrs="$(curl -fsS -D - -o /dev/null --max-time 10 "https://$host/")" || hdrs=""
 if grep -qi '^x-frame-options: DENY' <<<"$hdrs" && grep -qi '^content-security-policy:' <<<"$hdrs"; then
   check "ok   / serves strict security headers"
 else

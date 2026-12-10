@@ -4,7 +4,7 @@ Sign-in with an agent wallet (`SIWA v2` `EIP-191` and `SIWA v3` hybrid `EIP-191`
 
 ## Operational & security rules
 
-- **Current live baseline:** `siwa.regents.sh` `v124` (`4756335`, permanent daily stats `siwa_daily_stats` + `siwa_seen_wallets`, fail-closed DB outage handling, `Dockerfile` `rel/vm.args.eex` `+sbwt none`, clients `2.14`; includes `v123` `1807005` `ScannerTarpit` site-to-service exemption). Record every production release in `RELEASES.md`.
+- **Current live baseline:** `siwa.regents.sh` `v125` (`4a2caab`, Phoenix `1.8.18`, bounded `ScannerTarpit` ETS cap, `Multicall3` owner checks, `STRIPE_ACCEPTED_PRICE_IDS`, keyless/keyed telemetry, `make smoke`; `siwa-demo` `v6` hardened on Trixie + `USER nobody` + `StrictHeaders`). Record every production release in `RELEASES.md`.
 - **Zero `.env` / secret reads:** Never read `.env*`, keystores, PEM private keys, or raw Fly secrets (`SIWA_RECEIPT_SECRET`, `KEYSTORE_PASSWORD`, `SIWA_CARD_KEYS`, `SIWA_HOSTED_SIGNERS`, `STRIPE_*`), and never log or print receipts, signatures, tokens, or DB URIs.
 - **Zero `gh run watch`:** Never run blocking `gh run watch`; use non-blocking `gh run list` / `gh run view --json`.
 - **Read-only prod audits before mutations:** Always check `fly status -a siwa-server`, `GET https://siwa.regents.sh/readyz`, `GET https://siwa.regents.sh/.well-known/jwks.json`, and `RELEASES.md` before mutating or deploying.

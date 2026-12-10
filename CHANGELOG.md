@@ -5,6 +5,13 @@ a release moves those lines under its date. Which version and commit each releas
 
 ## Unreleased
 
+## 10 December 2026, Phoenix 1.8.18 patches, Multicall3 batching, bounded tarpit, and smoke harness
+
+- **Security & dependency hygiene (`v125`, `siwa-demo` `v6`).** Upgraded `phoenix` to `1.8.18` in both `siwa-server` (`EEF-CVE-2026-121807`) and `examples/phoenix` (`EEF-CVE-2026-128361`, `EEF-CVE-2026-129344`, `EEF-CVE-2026-121807`), synced `examples/phoenix` to `elixir-utils` `02a7a97`, added `make audit` (`mix hex.audit`) and wired production dependency audits into `scripts/deploy.sh` and `scripts/deploy-demo.sh`.
+- **`siwa-demo` production hardening (`v6`).** Upgraded `examples/phoenix/Dockerfile` to Debian Trixie + Elixir 1.20.5 / OTP 29.1.2 + `USER nobody` + `rel/vm.args.eex` (`+sbwt none`), and added `SiwaDemoWeb.Plugs.StrictHeaders`.
+- **Bounded `ScannerTarpit` ETS memory (`v125`).** Added a 50,000-entry ETS ceiling with debounced async pruning, stateless `429` heavy/recon shedding (`reason: :ets_cap_shed`), and a `siwa_server.scanner_tarpit.entries` Prometheus gauge.
+- **Scaling & billing cutover readiness (`v125`).** Batched `AgentRegistration.check_owners/0` through Base `Multicall3.aggregate3` (50 agents / 100 sub-calls per RPC), added `STRIPE_ACCEPTED_PRICE_IDS` multi-price support for zero-alert price transitions, added `siwa_server.siwa.http_verify.mode.total` keyed/keyless telemetry plus `SIWA_ALLOW_KEYLESS_VERIFY` cutover flag, added `make smoke` (ephemeral Postgres + Python/Node client parity + demo smoke), added `scripts/deploy-demo.sh`, and documented the `shared_identity_*` retirement runbook in `docs/runbooks/retire-shared-identity-tables.md`.
+
 ## 9 December 2026, Permanent daily stats, reliability hardening, clients 2.14, and edge tarpit fix
 
 - **Permanent daily figures & outage protection (`v124`, `/stats/daily`).** Added additive tables `siwa_daily_stats` and `siwa_seen_wallets` (`20261209220000_create_siwa_daily_stats`), backfilled from the existing 30-day `siwa_agent_daily_activity` rows and rolled up before every cleanup deletion so 90-day daily values and all-time request/wallet totals no longer reset after 30 days. `SiwaServer.DailyStats` now serves fresh reads from read-concurrent ETS, returns `503 stats_unavailable` (never fabricated zeros) when cold during a database outage with a 15 s retry backoff, and `GET /stats/daily` is rate-limited at 120 req/min per IP.
