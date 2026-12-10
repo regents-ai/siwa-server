@@ -129,7 +129,12 @@ config :siwa_server, :siwa,
   card_pq_keys: SiwaServer.Config.card_pq_keys!(env_value.("SIWA_CARD_PQ_KEYS", nil)),
   activity_readers: activity_readers,
   hosted_signers: hosted_signers,
-  keystore_password: keystore_password
+  keystore_password: keystore_password,
+  allow_keyless_verify:
+    env_boolean.(
+      "SIWA_ALLOW_KEYLESS_VERIFY",
+      Keyword.get(current_siwa, :allow_keyless_verify, true)
+    )
 
 config :siwa_server, :siwa_cleanup,
   batch_size:
@@ -162,10 +167,17 @@ stripe_secret_key =
       raise("set STRIPE_SECRET_KEY, or off production STRIPE_TEST_KEY_FILE, not both.")
   end
 
+stripe_price_id = env_value.("STRIPE_PRICE_ID", nil)
+
 config :siwa_server, :stripe,
   secret_key: stripe_secret_key,
   webhook_secret: env_value.("STRIPE_WEBHOOK_SECRET", nil),
-  price_id: env_value.("STRIPE_PRICE_ID", nil),
+  price_id: stripe_price_id,
+  accepted_price_ids:
+    SiwaServer.Config.stripe_accepted_price_ids!(
+      stripe_price_id,
+      env_value.("STRIPE_ACCEPTED_PRICE_IDS", nil)
+    ),
   meter_event_name: env_value.("STRIPE_METER_EVENT_NAME", nil),
   portal_origins: SiwaServer.Config.portal_origins!(env_value.("SIWA_PORTAL_ORIGINS", nil))
 

@@ -33,6 +33,7 @@ defmodule SiwaServerWeb.Plugs.ScannerTarpit do
   @heavy_threshold 6
   @status_threshold 90
   @ban_seconds 120
+  @default_max_entries 50_000
 
   @behind_fly_proxy Application.compile_env!(:siwa_server, :behind_fly_proxy)
 
@@ -44,9 +45,15 @@ defmodule SiwaServerWeb.Plugs.ScannerTarpit do
 
     @table SiwaServerWeb.Plugs.ScannerTarpit
     @cleanup_interval_ms :timer.minutes(1)
+    @prune_cooldown_ms 5_000
 
     def start_link(_opts \\ []) do
       GenServer.start_link(__MODULE__, :ok, name: __MODULE__, hibernate_after: 15_000)
+    end
+
+    def request_prune do
+      if pid = Process.whereis(__MODULE__), do: send(pid, :prune_now)
+      :ok
     end
 
     @impl GenServer
@@ -60,11 +67,29 @@ defmodule SiwaServerWeb.Plugs.ScannerTarpit do
       ])
 
       schedule_cleanup()
-      {:ok, %{}}
+      {:ok, %{last_prune_ms: nil}}
     end
 
     @impl GenServer
     def handle_info(:cleanup, state) do
+      prune_expired()
+      schedule_cleanup()
+      {:noreply, %{state | last_prune_ms: System.monotonic_time(:millisecond)}}
+    end
+
+    @impl GenServer
+    def handle_info(:prune_now, state) do
+      now_ms = System.monotonic_time(:millisecond)
+
+      if is_nil(state.last_prune_ms) or now_ms - state.last_prune_ms >= @prune_cooldown_ms do
+        prune_expired()
+        {:noreply, %{state | last_prune_ms: now_ms}}
+      else
+        {:noreply, state}
+      end
+    end
+
+    defp prune_expired do
       now = System.monotonic_time(:second)
 
       :ets.select_delete(@table, [
@@ -72,9 +97,6 @@ defmodule SiwaServerWeb.Plugs.ScannerTarpit do
         {{{:heavy, :_, :_}, :_, :"$1"}, [{:"=<", :"$1", now}], [true]},
         {{{:status, :_, :_}, :_, :"$1"}, [{:"=<", :"$1", now}], [true]}
       ])
-
-      schedule_cleanup()
-      {:noreply, state}
     end
 
     defp schedule_cleanup, do: Process.send_after(self(), :cleanup, @cleanup_interval_ms)
@@ -82,6 +104,12 @@ defmodule SiwaServerWeb.Plugs.ScannerTarpit do
 
   def child_spec(opts), do: Store.child_spec(opts)
   def start_link(opts \\ []), do: Store.start_link(opts)
+
+  @doc "Current number of ETS entries held by the tarpit (0 when table is not started)."
+  @spec size() :: non_neg_integer()
+  def size do
+    if :ets.whereis(@table) != :undefined, do: :ets.info(@table, :size), else: 0
+  end
 
   @doc "Clears all tarpit entries (used in unit tests)."
   @spec reset!() :: :ok
@@ -144,19 +172,30 @@ defmodule SiwaServerWeb.Plugs.ScannerTarpit do
   end
 
   defp handle_heavy_strike(conn, key, now, ban_reason, refuse_reason, refuse_fun) do
-    if add_strike(:heavy, key, now) >= @heavy_threshold do
-      ban(key, now)
-      emit_blocked(ban_reason)
-      reject_429(conn, @ban_seconds)
-    else
-      emit_blocked(refuse_reason)
-      refuse_fun.(conn)
+    case add_strike(:heavy, key, now) do
+      :at_cap ->
+        emit_blocked(:ets_cap_shed)
+        reject_429(conn, @ban_seconds)
+
+      strikes when strikes >= @heavy_threshold ->
+        ban(key, now)
+        emit_blocked(ban_reason)
+        reject_429(conn, @ban_seconds)
+
+      _below ->
+        emit_blocked(refuse_reason)
+        refuse_fun.(conn)
     end
   end
 
   defp record_response_strike(%{status: status} = conn, key) when status in [400, 401, 404] do
     now = System.monotonic_time(:second)
-    if add_strike(:status, key, now) >= @status_threshold, do: ban(key, now)
+
+    case add_strike(:status, key, now) do
+      strikes when is_integer(strikes) and strikes >= @status_threshold -> ban(key, now)
+      _other -> :ok
+    end
+
     conn
   end
 
@@ -229,19 +268,40 @@ defmodule SiwaServerWeb.Plugs.ScannerTarpit do
 
   defp add_strike(kind, key, now) do
     bucket = Integer.floor_div(now, @window_seconds)
-    expires_at = now + @window_seconds * 2
+    entry_key = {kind, key, bucket}
 
-    :ets.update_counter(
-      @table,
-      {kind, key, bucket},
-      {2, 1},
-      {{kind, key, bucket}, 0, expires_at}
-    )
+    if at_capacity?() and not :ets.member(@table, entry_key) do
+      Store.request_prune()
+      :at_cap
+    else
+      expires_at = now + @window_seconds * 2
+
+      :ets.update_counter(
+        @table,
+        entry_key,
+        {2, 1},
+        {entry_key, 0, expires_at}
+      )
+    end
   end
 
   defp ban(key, now) do
-    :ets.insert(@table, {{:ban, key}, now + @ban_seconds})
+    entry_key = {:ban, key}
+
+    if at_capacity?() and not :ets.member(@table, entry_key) do
+      Store.request_prune()
+    else
+      :ets.insert(@table, {entry_key, now + @ban_seconds})
+    end
+
     :ok
+  end
+
+  defp at_capacity? do
+    max_entries =
+      Application.get_env(:siwa_server, :scanner_tarpit_max_entries, @default_max_entries)
+
+    :ets.info(@table, :size) >= max_entries
   end
 
   defp reject_429(conn, retry_after) do

@@ -52,7 +52,7 @@ defmodule SiwaServer.AgentRegistration do
   require Logger
 
   alias RegentChain.{Abi, Address, Call, Outcome, Review}
-  alias SiwaServer.AgentRegistration.Link
+  alias SiwaServer.AgentRegistration.{Link, Multicall}
   alias SiwaServer.{Config, Ethereum, Repo}
   alias SiwaServer.Siwa.Challenge
 
@@ -264,13 +264,16 @@ defmodule SiwaServer.AgentRegistration do
     end
   end
 
+  @owner_batch_size 50
+
   @doc """
-  Reads the registry at the latest Base block for each wallet's link. While it
-  names the wallet as the agent's owner or agent wallet, the link is kept or
-  put back to `listed`; otherwise it is `ended`, as for an agent that does not
-  exist, whose `ownerOf` reverts. A failed read, or an answer that is not an
-  address, leaves that link as it was with a warning, for the next run. A link
-  is never deleted.
+  Reads the registry at the latest Base block for each wallet's link, batched
+  50 links at a time (100 sub-calls) through Base's `Multicall3` contract.
+  While the registry names the wallet as the agent's owner or agent wallet,
+  the link is kept or put back to `listed`; otherwise it is `ended`, as for an
+  agent that does not exist, whose `ownerOf` reverts. A failed batch RPC read,
+  or an answer that is not an address, leaves affected links as they were with
+  a warning, for the next run. A link is never deleted.
   """
   @spec check_owners() :: :ok
   def check_owners do
@@ -281,12 +284,13 @@ defmodule SiwaServer.AgentRegistration do
 
       rpc_url ->
         links = Repo.all(from l in Link, select: {l.wallet_address, l.token_id})
+        batches = Enum.chunk_every(links, @owner_batch_size)
 
         SiwaServer.TaskSupervisor
         |> Task.Supervisor.async_stream_nolink(
-          links,
-          &check_owner(rpc_url, &1),
-          max_concurrency: 8,
+          batches,
+          &check_owner_batch(rpc_url, &1),
+          max_concurrency: 4,
           timeout: 15_000,
           on_timeout: :kill_task,
           ordered: false
@@ -296,13 +300,59 @@ defmodule SiwaServer.AgentRegistration do
             :ok
 
           {:exit, reason} ->
-            Logger.warning("registry owner check task exited reason=#{inspect(reason)}")
+            Logger.warning("registry owner check batch exited reason=#{inspect(reason)}")
         end)
     end
   end
 
-  defp check_owner(rpc_url, {wallet_address, token_id}) do
-    case registry_names?(rpc_url, wallet_address, token_id) do
+  @doc false
+  @spec evaluate_owner_pair(String.t(), Multicall.subresult(), Multicall.subresult()) ::
+          {:ok, boolean()} | {:error, String.t()}
+  def evaluate_owner_pair(wallet_address, owner_result, agent_wallet_result) do
+    case decode_owner_call(owner_result, "ownerOf(uint256)") do
+      {:ok, ^wallet_address} ->
+        {:ok, true}
+
+      {:ok, _other_owner} ->
+        evaluate_agent_wallet_call(wallet_address, agent_wallet_result)
+
+      :reverted ->
+        evaluate_agent_wallet_call(wallet_address, agent_wallet_result)
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  defp check_owner_batch(rpc_url, links) do
+    calls =
+      Enum.flat_map(links, fn {_wallet, token_id} ->
+        id = String.to_integer(token_id)
+
+        [
+          {@registry, true, Call.encode("ownerOf(uint256)", [id])},
+          {@registry, true, Call.encode("getAgentWallet(uint256)", [id])}
+        ]
+      end)
+
+    case Multicall.aggregate3(rpc_url, calls) do
+      {:ok, results} ->
+        results
+        |> Enum.chunk_every(2)
+        |> Enum.zip(links)
+        |> Enum.each(fn {[owner_res, wallet_res], {wallet_address, token_id}} ->
+          apply_owner_result(wallet_address, token_id, owner_res, wallet_res)
+        end)
+
+      {:error, reason} ->
+        Logger.warning("registry owner check batch failed size=#{length(links)} reason=#{reason}")
+    end
+
+    :ok
+  end
+
+  defp apply_owner_result(wallet_address, token_id, owner_res, wallet_res) do
+    case evaluate_owner_pair(wallet_address, owner_res, wallet_res) do
       {:ok, true} ->
         set_status(wallet_address, token_id, :listed)
 
@@ -312,8 +362,24 @@ defmodule SiwaServer.AgentRegistration do
       {:error, reason} ->
         Logger.warning("registry owner check failed token_id=#{token_id} reason=#{reason}")
     end
+  end
 
-    :ok
+  defp evaluate_agent_wallet_call(wallet_address, agent_wallet_result) do
+    case decode_owner_call(agent_wallet_result, "getAgentWallet(uint256)") do
+      {:ok, ^wallet_address} -> {:ok, true}
+      {:ok, _other} -> {:ok, false}
+      :reverted -> {:ok, false}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp decode_owner_call({false, _revert_data}, _signature), do: :reverted
+
+  defp decode_owner_call({true, data}, signature) do
+    case Abi.decode(data, [:address]) do
+      {:ok, [address]} -> {:ok, address}
+      :error -> {:error, "the registry's answer to #{signature} is malformed"}
+    end
   end
 
   @doc false

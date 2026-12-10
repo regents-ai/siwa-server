@@ -48,6 +48,14 @@ defmodule SiwaServer.Config do
   def keystore_password, do: Keyword.fetch!(siwa(), :keystore_password)
 
   @doc """
+  Whether legacy keyless `HttpVerifier.verify/2` is enabled for `SIWA_WALLET_ORIGINS`.
+  Defaults to `true`; flip `SIWA_ALLOW_KEYLESS_VERIFY=false` once all internal Regent
+  sites have migrated to `internal` server keys (`siwa_sk_*`).
+  """
+  @spec allow_keyless_verify?() :: boolean()
+  def allow_keyless_verify?, do: Keyword.get(siwa(), :allow_keyless_verify, true)
+
+  @doc """
   The Privy app id and public verification key a person's sign-in is checked
   with, as `RegentPrivy.Session.verify/2` options, or `:error` while either is
   unset: the control API is then off.
@@ -77,6 +85,7 @@ defmodule SiwaServer.Config do
              secret_key: String.t(),
              webhook_secret: String.t(),
              price_id: String.t(),
+             accepted_price_ids: [String.t(), ...],
              meter_event_name: String.t(),
              portal_origins: [String.t(), ...]
            }}
@@ -84,9 +93,26 @@ defmodule SiwaServer.Config do
   def stripe do
     stripe = Application.fetch_env!(:siwa_server, :stripe) |> Map.new()
 
+    stripe =
+      Map.update(stripe, :accepted_price_ids, [], fn ids ->
+        if ids == [] and is_binary(stripe[:price_id]), do: [stripe[:price_id]], else: ids
+      end)
+
     if Enum.all?(Map.values(stripe), &(&1 not in [nil, []])),
       do: {:ok, stripe},
       else: :error
+  end
+
+  @doc """
+  Combines the primary `STRIPE_PRICE_ID` with any comma-separated legacy or
+  transition price IDs in `STRIPE_ACCEPTED_PRICE_IDS`. Always includes the
+  primary price ID first when set.
+  """
+  @spec stripe_accepted_price_ids!(String.t() | nil, String.t() | nil) :: [String.t()]
+  def stripe_accepted_price_ids!(primary, extras) do
+    extra_ids = if is_binary(extras), do: entries(extras), else: []
+    primary_list = if is_binary(primary), do: [primary], else: []
+    Enum.uniq(primary_list ++ extra_ids)
   end
 
   @doc "The Stripe secret key, or nil while unset."

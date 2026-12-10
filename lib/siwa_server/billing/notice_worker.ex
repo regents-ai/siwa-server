@@ -19,7 +19,7 @@ defmodule SiwaServer.Billing.NoticeWorker do
     end
   end
 
-  defp act("subscription", id, stripe), do: Subscription.sync(id, stripe.price_id)
+  defp act("subscription", id, stripe), do: Subscription.sync(id, stripe.accepted_price_ids)
   defp act("invoice_created", id, _stripe), do: Invoices.drafted(id)
   defp act("invoice_finalized", id, _stripe), do: Invoices.finalized(id)
 end

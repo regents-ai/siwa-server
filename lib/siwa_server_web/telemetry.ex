@@ -2,6 +2,8 @@ defmodule SiwaServerWeb.Telemetry do
   use Supervisor
   import Telemetry.Metrics
 
+  alias SiwaServerWeb.Plugs.ScannerTarpit
+
   @request_duration_buckets [0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0]
   @query_duration_buckets [0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0]
 
@@ -91,6 +93,13 @@ defmodule SiwaServerWeb.Telemetry do
         reporter_options: [buckets: @request_duration_buckets],
         description: "Hello card pairing reads from a site, by site and what it said"
       ),
+      counter("siwa_server.siwa.http_verify.mode.total",
+        event_name: [:siwa_server, :siwa, :http_verify, :mode],
+        measurement: fn _measurements, _metadata -> 1 end,
+        tags: [:mode, :audience],
+        description:
+          "Verified HTTP request checks split by keyed (server key) vs legacy keyless mode"
+      ),
       counter("siwa_server.siwa.activity.reads.total",
         event_name: [:siwa_server, :siwa, :activity, :read],
         measurement: fn _measurements, _metadata -> 1 end,
@@ -173,6 +182,11 @@ defmodule SiwaServerWeb.Telemetry do
         measurement: :port_count,
         description: "The current number of open ports"
       ),
+      last_value("siwa_server.scanner_tarpit.entries",
+        event_name: [:siwa_server, :vm, :system_counts],
+        measurement: :scanner_tarpit_entries,
+        description: "Current number of ETS entries tracked by the edge scanner tarpit"
+      ),
       last_value("siwa_server.vm.system.process_count",
         event_name: [:siwa_server, :vm, :system_counts],
         measurement: :process_count,
@@ -188,7 +202,8 @@ defmodule SiwaServerWeb.Telemetry do
         atom_count: :erlang.system_info(:atom_count),
         ets_count: :erlang.system_info(:ets_count),
         port_count: :erlang.system_info(:port_count),
-        process_count: :erlang.system_info(:process_count)
+        process_count: :erlang.system_info(:process_count),
+        scanner_tarpit_entries: ScannerTarpit.size()
       },
       %{}
     )

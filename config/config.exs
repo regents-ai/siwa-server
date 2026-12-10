@@ -21,7 +21,8 @@ config :siwa_server, :siwa,
   card_pq_keys: [],
   activity_readers: %{},
   hosted_signers: %{},
-  keystore_password: nil
+  keystore_password: nil,
+  allow_keyless_verify: true
 
 # The control API checks a person's Privy sign-in with these; unset turns it off.
 config :siwa_server, :privy, app_id: nil, verification_key: nil
@@ -31,6 +32,7 @@ config :siwa_server, :stripe,
   secret_key: nil,
   webhook_secret: nil,
   price_id: nil,
+  accepted_price_ids: [],
   meter_event_name: nil,
   portal_origins: []
 

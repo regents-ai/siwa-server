@@ -91,6 +91,7 @@ defmodule SiwaServer.MixProject do
   defp aliases do
     [
       setup: ["deps.get", "ecto.setup"],
+      audit: ["hex.audit"],
       "ecto.setup": ["ecto.create", "ecto.migrate", "run priv/repo/seeds.exs"],
       "ecto.reset": ["ecto.drop", "ecto.setup"],
       "check.services_contract": [

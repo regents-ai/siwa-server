@@ -85,6 +85,15 @@ if [[ ${#elixir_utils} -ne 40 ]]; then
   exit 1
 fi
 
+echo "==> Checking Hex dependencies against security advisories"
+if command -v mise >/dev/null 2>&1; then
+  mise exec -- mix hex.audit
+elif [[ -x "$HOME/.local/bin/mise" ]]; then
+  "$HOME/.local/bin/mise" exec -- mix hex.audit
+else
+  mix hex.audit
+fi
+
 mkdir -p tmp/releases
 release="$root/tmp/releases/$(date -u +%Y%m%dT%H%M%SZ)-${commit:0:7}"
 mkdir "$release" "$release/context"

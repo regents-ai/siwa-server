@@ -118,6 +118,7 @@ defmodule SiwaServer.Siwa.HttpVerifier do
            ),
          {:ok, metadata} <- agent_metadata(verified.claims["sub"]),
          :ok <- consume_keyless(replay) do
+      emit_verify_mode(:keyless, audience)
       {:ok, answer(request, verified, audience, nil, %{}, metadata)}
     else
       error -> refusal(error)
@@ -155,6 +156,8 @@ defmodule SiwaServer.Siwa.HttpVerifier do
          {:ok, metadata} <- agent_metadata(verified.claims["sub"]),
          subject = subject(verified.claims),
          {:ok, counted} <- use_up(site, customer, subject, replay) do
+      emit_verify_mode(:keyed, site.audience)
+
       {:ok,
        answer(request, verified, site.audience, counted, keyed_fields(subject, counted), metadata)}
     else
@@ -186,8 +189,11 @@ defmodule SiwaServer.Siwa.HttpVerifier do
 
   defp keyless(audience) do
     cond do
-      Map.has_key?(Config.wallet_origins(), audience) ->
+      Map.has_key?(Config.wallet_origins(), audience) and Config.allow_keyless_verify?() ->
         :ok
+
+      Map.has_key?(Config.wallet_origins(), audience) ->
+        {:error, {401, "site_key_required", "this site's audience needs its server key"}}
 
       Customers.site_audience?(audience) ->
         {:error, {401, "site_key_required", "this site's audience needs its server key"}}
@@ -201,6 +207,13 @@ defmodule SiwaServer.Siwa.HttpVerifier do
     _error in @database_faults ->
       {:error,
        {503, "verification_unavailable", "the sign-in service is temporarily unavailable"}}
+  end
+
+  defp emit_verify_mode(mode, audience) do
+    :telemetry.execute([:siwa_server, :siwa, :http_verify, :mode], %{count: 1}, %{
+      mode: mode,
+      audience: audience
+    })
   end
 
   defp site(key) do

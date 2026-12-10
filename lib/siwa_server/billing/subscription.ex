@@ -123,22 +123,23 @@ defmodule SiwaServer.Billing.Subscription do
 
   @doc """
   Takes in the subscription `subscription_id` as Stripe has it now: its status
-  and, while it is running, the period of its item on `price_id`
-  (`SiwaServer.Billing.put_period/3`). A subscription of no customer here is
-  left alone.
+  and, while it is running, the period of its item matching `price_ids` (a
+  single price id or a list of accepted price ids) (`SiwaServer.Billing.put_period/3`).
+  A subscription of no customer here is left alone.
   """
-  @spec sync(String.t(), String.t()) :: {:ok, atom()} | Stripe.error()
-  def sync(subscription_id, price_id) do
+  @spec sync(String.t(), String.t() | [String.t()]) :: {:ok, atom()} | Stripe.error()
+  def sync(subscription_id, price_ids) do
+    accepted = List.wrap(price_ids)
     %{rows: [[fetched_at]]} = Repo.query!("SELECT clock_timestamp()")
 
     with {:ok, subscription} <- Stripe.get_subscription(subscription_id) do
-      Repo.transact(fn -> take_in(subscription, price_id, fetched_at) end)
+      Repo.transact(fn -> take_in(subscription, accepted, fetched_at) end)
     end
   end
 
   defp take_in(
          %{"id" => id, "customer" => stripe_customer_id} = subscription,
-         price_id,
+         accepted_price_ids,
          fetched_at
        ) do
     customer =
@@ -157,7 +158,7 @@ defmodule SiwaServer.Billing.Subscription do
         {:ok, :kept}
 
       true ->
-        adopt(customer, subscription, price_id, fetched_at)
+        adopt(customer, subscription, accepted_price_ids, fetched_at)
     end
   end
 
@@ -186,7 +187,12 @@ defmodule SiwaServer.Billing.Subscription do
     end
   end
 
-  defp adopt(customer, %{"id" => id, "status" => status} = subscription, price_id, fetched_at) do
+  defp adopt(
+         customer,
+         %{"id" => id, "status" => status} = subscription,
+         accepted_price_ids,
+         fetched_at
+       ) do
     customer =
       customer
       |> change(
@@ -197,7 +203,7 @@ defmodule SiwaServer.Billing.Subscription do
       |> Repo.update!()
 
     if status in Billing.working_statuses() do
-      case period_bounds(subscription, customer, id, price_id) do
+      case period_bounds(subscription, customer, id, accepted_price_ids) do
         {:ok, starts_at, ends_at} ->
           Billing.put_period(customer, unix(starts_at), unix(ends_at))
           {:ok, :synced}
@@ -210,18 +216,56 @@ defmodule SiwaServer.Billing.Subscription do
     end
   end
 
-  defp period_bounds(subscription, customer, id, price_id) do
+  @doc false
+  @spec select_period_bounds(map(), [String.t()]) ::
+          {:ok, integer(), integer(), :matched | :fallback} | :missing
+  def select_period_bounds(subscription, accepted_price_ids) when is_list(accepted_price_ids) do
     items = get_in(subscription, ["items", "data"]) || []
-    item = find_price_item(items, customer, id, price_id)
 
-    case extract_period_bounds(item, subscription) do
-      {:ok, starts_at, ends_at} ->
+    case Enum.find(items, &(get_in(&1, ["price", "id"]) in accepted_price_ids)) do
+      %{} = matched ->
+        with {:ok, starts_at, ends_at} <- extract_period_bounds(matched, subscription),
+             do: {:ok, starts_at, ends_at, :matched}
+
+      nil ->
+        fallback_item =
+          case items,
+            do: (
+              [single] -> single
+              _ -> nil
+            )
+
+        with {:ok, starts_at, ends_at} <- extract_period_bounds(fallback_item, subscription),
+             do: {:ok, starts_at, ends_at, :fallback}
+    end
+  end
+
+  defp period_bounds(subscription, customer, id, accepted_price_ids) do
+    items = get_in(subscription, ["items", "data"]) || []
+
+    case select_period_bounds(subscription, accepted_price_ids) do
+      {:ok, starts_at, ends_at, :matched} ->
+        {:ok, starts_at, ends_at}
+
+      {:ok, starts_at, ends_at, :fallback} ->
+        found = items |> List.first() |> get_in(["price", "id"])
+
+        Logger.warning(
+          "billing subscription price mismatch customer=#{customer.id} subscription=#{id} " <>
+            "accepted_prices=#{Enum.join(accepted_price_ids, ",")} found_price=#{inspect(found)}"
+        )
+
+        :telemetry.execute([:siwa_server, :billing, :check_failed], %{}, %{
+          check: "subscription_price"
+        })
+
         {:ok, starts_at, ends_at}
 
       :missing ->
         Logger.error(
           "billing check failed check=subscription_price customer=#{customer.id} " <>
-            "subscription=#{id} expected_price=#{price_id} item_count=#{length(items)}"
+            "subscription=#{id} accepted_prices=#{Enum.join(accepted_price_ids, ",")} " <>
+            "item_count=#{length(items)}"
         )
 
         :telemetry.execute([:siwa_server, :billing, :check_failed], %{}, %{
@@ -230,11 +274,6 @@ defmodule SiwaServer.Billing.Subscription do
 
         :missing
     end
-  end
-
-  defp find_price_item(items, customer, id, price_id) do
-    Enum.find(items, &(get_in(&1, ["price", "id"]) == price_id)) ||
-      fallback_item(items, customer, id, price_id)
   end
 
   defp extract_period_bounds(item, subscription) do
@@ -248,21 +287,6 @@ defmodule SiwaServer.Billing.Subscription do
 
   defp field_or_fallback(%{} = item, subscription, key), do: item[key] || subscription[key]
   defp field_or_fallback(nil, subscription, key), do: subscription[key]
-
-  defp fallback_item([single], customer, id, price_id) do
-    Logger.warning(
-      "billing subscription price mismatch customer=#{customer.id} subscription=#{id} " <>
-        "expected_price=#{price_id} found_price=#{inspect(get_in(single, ["price", "id"]))}"
-    )
-
-    :telemetry.execute([:siwa_server, :billing, :check_failed], %{}, %{
-      check: "subscription_price"
-    })
-
-    single
-  end
-
-  defp fallback_item(_items, _customer, _id, _price_id), do: nil
 
   @doc "A unix time from Stripe as a database time."
   @spec unix(integer()) :: DateTime.t()
