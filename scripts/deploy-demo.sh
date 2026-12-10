@@ -58,7 +58,10 @@ fi
 echo "==> Checking examples/phoenix Hex dependencies against security advisories"
 (
   cd "$root/examples/phoenix"
-  run_mise mix hex.audit
+  if [[ ! -d deps ]]; then
+    MIX_ENV=prod run_mise mix deps.get --only prod --check-locked >/dev/null
+  fi
+  MIX_ENV=prod run_mise mix hex.audit
 )
 
 mkdir -p tmp/releases
