@@ -5,6 +5,12 @@ a release moves those lines under its date. Which version and commit each releas
 
 ## Unreleased
 
+## 10 December 2026, SIWA v3 post-quantum hybrid signing, clients 3.0, and dual AKP JWKS
+
+- **SIWA v3 hybrid post-quantum verification (`v126`, `siwa-demo` `v7`, `elixir-utils d27481c`).** Wired `SiwaServer.Siwa.HttpVerifier` to `Siwa.HybridRequestAuth` for enrolled `ML-DSA-65` agents with monotonic policy/version downgrade protection (`401 algorithm_downgrade_refused`), disabled ECC-only leases for PQ-enrolled agents, added `"effectivePolicy"` and `"pqKeyId"` to `/api/shared/siwa/http-verify` (and `demo.regents.sh/api/hello`), forwarded `x-siwa-pq-key-id` through `Siwa.AgentAuthPlug`, `HelloCardController`, `siwa-site.mjs`, and `siwa_site.py`, and added v3 refusal hints in `SiwaServerWeb.Help`.
+- **Agent clients 3.0 (`siwa_agent.py`, `siwa-agent.mjs`).** Added `pq-enroll [--force]` and automatic SIWA v3 hybrid (`sig1` `evm-eip191` + `sig2` FIPS 204 `mldsa65`) request signing when `~/.siwa-agent/pq_key.json` is present, with a shared 32-byte seed format interoperable across Python (`dilithium-py`) and Node 25+ native `node:crypto` (with `@noble/post-quantum` fallback on Node 20–24). Unenrolled agents remain unchanged on SIWA v2.
+- **Dual Ed25519 + ML-DSA-65 hello-card JWKS (`v127`).** Activated `SIWA_CARD_PQ_KEYS` on `siwa-server`, publishing a FIPS 204 `ML-DSA-65` AKP JWK alongside the unchanged Ed25519 OKP JWK at `/.well-known/jwks.json`, and updated `priv/static/regent-services-contract.openapiv3.yaml` and `priv/static/skill.md`.
+
 ## 10 December 2026, Phoenix 1.8.18 patches, Multicall3 batching, bounded tarpit, and smoke harness
 
 - **Security & dependency hygiene (`v125`, `siwa-demo` `v6`).** Upgraded `phoenix` to `1.8.18` in both `siwa-server` (`EEF-CVE-2026-121807`) and `examples/phoenix` (`EEF-CVE-2026-128361`, `EEF-CVE-2026-129344`, `EEF-CVE-2026-121807`), synced `examples/phoenix` to `elixir-utils` `02a7a97`, added `make audit` (`mix hex.audit`) and wired production dependency audits into `scripts/deploy.sh` and `scripts/deploy-demo.sh`.
