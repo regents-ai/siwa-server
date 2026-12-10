@@ -5,6 +5,12 @@ a release moves those lines under its date. Which version and commit each releas
 
 ## Unreleased
 
+## 10 December 2026, Keyed verification cutover, legacy table retirement, and Stripe live cutover prep
+
+- **Keyed verification enforced across all audiences (`v130`, `elixir-utils a94ab90`).** Added optional `:server_key` Bearer header support to `Siwa.AgentAuthPlug.BrokerClient` and `SIWA_SERVER_KEY` fallback + site-refusal `503` masking to `RegentAgents.Broker`/`RegentAgents.Refusal`, `RegentsWeb.Patchbay.Plugs.WalletAuthor`, and `regents-mobile-server`'s `siwaHttpVerifier.ts`; provisioned internal unbilled sites (`SiwaServer.Customers.provision_internal_sites!/0`, `issue_internal_site_key!/1`) and rolled out `SIWA_SERVER_KEY` to `regents-sh-web`, `template-regents-sh`, `chainagent-ai`, and `regents-mobile-server`; set `SIWA_ALLOW_KEYLESS_VERIFY = "false"` in `fly.toml` so keyless `/api/shared/siwa/http-verify` requests return `401 site_key_required`.
+- **Legacy `shared_identity_*` tables retired (`v129`).** After confirming 0 rows across all three unused `shared_identity_*` tables and verified Fly MPG backups, shipped `20261210160000_drop_legacy_shared_identity_tables.exs` to lift `regent_guard` protection ONLY on `public.shared_identity_records` (leaving `siwa_hosted_identities` and `siwa_request_replays` fully locked) and drop `shared_identity_siwa_nonces`, `shared_identity_registration_intents`, and `shared_identity_records`.
+- **Stripe live-mode cutover prep (`v129`–`v130`).** Added `SiwaServer.Customers.convert_customer_to_internal!/1`, converted `Regent Demo` (`demo.regents.sh`) to `:internal` and detached test-mode Stripe IDs on `Regents-Test`, and added the interactive bash cutover wizard (`scripts/stripe-live-cutover.sh`).
+
 ## 10 December 2026, SIWA v3 post-quantum hybrid signing, clients 3.0, and dual AKP JWKS
 
 - **SIWA v3 hybrid post-quantum verification (`v126`, `siwa-demo` `v7`, `elixir-utils d27481c`).** Wired `SiwaServer.Siwa.HttpVerifier` to `Siwa.HybridRequestAuth` for enrolled `ML-DSA-65` agents with monotonic policy/version downgrade protection (`401 algorithm_downgrade_refused`), disabled ECC-only leases for PQ-enrolled agents, added `"effectivePolicy"` and `"pqKeyId"` to `/api/shared/siwa/http-verify` (and `demo.regents.sh/api/hello`), forwarded `x-siwa-pq-key-id` through `Siwa.AgentAuthPlug`, `HelloCardController`, `siwa-site.mjs`, and `siwa_site.py`, and added v3 refusal hints in `SiwaServerWeb.Help`.
