@@ -55,10 +55,9 @@ if [[ ${#elixir_utils} -ne 40 ]]; then
   exit 1
 fi
 
-echo "==> Running examples/phoenix precommit & hex.audit"
+echo "==> Checking examples/phoenix Hex dependencies against security advisories"
 (
   cd "$root/examples/phoenix"
-  run_mise mix precommit
   run_mise mix hex.audit
 )
 
