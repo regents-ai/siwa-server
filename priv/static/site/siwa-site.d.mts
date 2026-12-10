@@ -3,6 +3,19 @@
 // Keep this file beside siwa-site.mjs and import `checkAgent` from it as usual.
 // Guide: https://siwa.regents.sh/websites.md
 
+/** A cryptographically verified Hello Card asserting the agent is paired on a Regent site. */
+export interface HelloCard {
+  cardId: string;
+  subject: string;
+  name: string;
+  person: string;
+  pairedAt: string;
+  pairedOn: string;
+  issuedAt: string;
+  expiresAt: string;
+  alg?: "EdDSA" | "ML-DSA-65";
+}
+
 /** SIWA's answer about the agent that signed a request. Other fields describe the signature. */
 export interface Agent {
   /** The caller ID: `eip155:<chain id>:<address>`, in lowercase. Store this. */
@@ -43,6 +56,8 @@ export interface Agent {
     /** How many agents have accepted the same person. */
     agentCount: number;
   } | null;
+  /** Cryptographically verified Hello Card when `x-siwa-hello-card` was sent, or `null`. */
+  helloCard?: HelloCard | null;
   /** Production sites only. */
   usage?: {
     /** Always `true`: an agent you checked is active this period. */
@@ -66,8 +81,15 @@ export interface Refusal {
   retryAfter: string | null;
 }
 
-/** Clears cached read-only leases and local replay entries (for tests or key rotation). */
+/** Clears cached read-only leases, local replay entries, and cached JWKS keys. */
 export function clearLeaseCache(): void;
+
+/** Verifies a compact `siwa-hello-card+jws` Ed25519 Hello Card against `/.well-known/jwks.json`. */
+export function verifyHelloCard(
+  cardToken: string,
+  expectedSubject?: string | null,
+  options?: { jwksUrl?: string; timeoutMs?: number },
+): Promise<HelloCard | null>;
 
 /**
  * Asks SIWA whether an agent signed this exact request for your site.

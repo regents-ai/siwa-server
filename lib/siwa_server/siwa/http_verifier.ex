@@ -75,12 +75,13 @@ defmodule SiwaServer.Siwa.HttpVerifier do
     Config,
     Customers,
     Ethereum,
+    HelloCard,
     PostQuantum,
     RateLimiter,
     Repo
   }
 
-  alias SiwaServer.Customers.{Site, SiteVerificationEvent}
+  alias SiwaServer.Customers.{Site, SiteAgent, SiteDailyStat, SiteVerificationEvent}
   alias SiwaServer.Siwa.{ActivityStore, ReadLease, ReplayStore}
 
   require Logger
@@ -119,7 +120,8 @@ defmodule SiwaServer.Siwa.HttpVerifier do
              Map.get(Config.wallet_origins(), audience, []),
              Map.keys(Config.wallet_origins())
            ),
-         {:ok, metadata} <- agent_metadata(verified.claims["sub"]),
+         {:ok, metadata} <-
+           agent_metadata(verified.claims["sub"], request.headers, subject(verified.claims)),
          :ok <- consume_keyless(replay) do
       emit_verify_mode(:keyless, audience)
       {:ok, answer(request, verified, audience, nil, %{}, metadata)}
@@ -167,8 +169,8 @@ defmodule SiwaServer.Siwa.HttpVerifier do
          :ok <- usable(site),
          {:ok, request} <- cast(params),
          {:ok, verified, replay} <- authenticate_once_used(request, site),
-         {:ok, metadata} <- agent_metadata(verified.claims["sub"]),
          subject = subject(verified.claims),
+         {:ok, metadata} <- agent_metadata(verified.claims["sub"], request.headers, subject),
          :ok <- check_site_denylist(site, subject, metadata.book),
          :ok <- check_site_policies(site, verified, metadata),
          {:ok, counted} <- use_up(site, customer, subject, replay) do
@@ -233,7 +235,10 @@ defmodule SiwaServer.Siwa.HttpVerifier do
   end
 
   defp record_site_event_ok(site, request, verified, subject, metadata, started_us) do
-    effective_policy = Map.get(verified, :effective_policy, :ecc_only)
+    effective_policy = Atom.to_string(Map.get(verified, :effective_policy, :ecc_only))
+    book = metadata.book
+    reg = metadata.registration
+    card = metadata.hello_card
 
     SiteVerificationEvent.record(%{
       site_id: site.id,
@@ -244,11 +249,27 @@ defmodule SiwaServer.Siwa.HttpVerifier do
       path: request.path,
       authority: request.authority,
       subject: subject,
-      effective_policy: Atom.to_string(effective_policy),
-      has_agent_book: not is_nil(metadata.book),
-      has_erc8004: not is_nil(metadata.registration),
+      effective_policy: effective_policy,
+      has_agent_book: not is_nil(book),
+      has_erc8004: not is_nil(reg),
+      agent_book_human_id: if(is_map(book), do: book["humanId"], else: nil),
+      erc8004_agent_id: if(is_map(reg), do: reg["agentId"], else: nil),
+      hello_card_paired_on: if(is_map(card), do: card["pairedOn"], else: nil),
+      hello_card_name: if(is_map(card), do: card["name"], else: nil),
+      hello_card_person: if(is_map(card), do: card["person"], else: nil),
       latency_ms: elapsed_ms(started_us)
     })
+
+    SiteAgent.record_verified(site.id, %{
+      subject: subject,
+      effective_policy: effective_policy,
+      pq_key_id: Map.get(verified, :pq_key_id),
+      book: book,
+      registration: reg,
+      hello_card: card
+    })
+
+    SiteDailyStat.record_verified(site.id, subject)
   end
 
   defp record_site_event_refused(site, params, {:error, error_tuple}, started_us) do
@@ -258,6 +279,8 @@ defmodule SiwaServer.Siwa.HttpVerifier do
         {s, c, _msg, _retry} -> {s, c}
       end
 
+    subject_hint = event_subject_hint(params)
+
     SiteVerificationEvent.record(%{
       site_id: site.id,
       outcome: :refused,
@@ -266,12 +289,15 @@ defmodule SiwaServer.Siwa.HttpVerifier do
       method: event_field(params, "method", "UNKNOWN"),
       path: event_field(params, "path", "/"),
       authority: event_field(params, "authority", nil),
-      subject: event_subject_hint(params),
+      subject: subject_hint,
       effective_policy: nil,
       has_agent_book: false,
       has_erc8004: false,
       latency_ms: elapsed_ms(started_us)
     })
+
+    SiteAgent.record_refused(site.id, subject_hint)
+    SiteDailyStat.record_refused(site.id, code)
   end
 
   defp event_field(params, key, default) when is_map(params) do
@@ -867,11 +893,12 @@ defmodule SiwaServer.Siwa.HttpVerifier do
 
   # Read before consuming the replay key so a database outage fails closed with
   # 503 while the request is still unused and can be resent.
-  defp agent_metadata(wallet_address) do
+  defp agent_metadata(wallet_address, headers, subject) do
     {:ok,
      %{
        registration: AgentRegistration.latest(wallet_address),
-       book: AgentBook.human(wallet_address)
+       book: AgentBook.human(wallet_address),
+       hello_card: verify_optional_hello_card(headers, subject)
      }}
   rescue
     _error in @database_faults ->
@@ -879,6 +906,21 @@ defmodule SiwaServer.Siwa.HttpVerifier do
        {503, "verification_unavailable",
         "the check could not be completed just now; send the request again, signed fresh"}}
   end
+
+  defp verify_optional_hello_card(headers, subject) when is_map(headers) do
+    case Map.get(headers, "x-siwa-hello-card") do
+      token when is_binary(token) and token != "" ->
+        case HelloCard.verify(String.trim(token), subject) do
+          {:ok, card} -> card
+          {:error, _reason} -> nil
+        end
+
+      _absent ->
+        nil
+    end
+  end
+
+  defp verify_optional_hello_card(_headers, _subject), do: nil
 
   # A database fault in this step leaves the request unused and its agent
   # uncounted: the single use is one statement, and the use with the count one
@@ -948,6 +990,7 @@ defmodule SiwaServer.Siwa.HttpVerifier do
           "coveredComponents" => verified.covered_components,
           "agentRegistration" => metadata.registration,
           "agentBook" => metadata.book,
+          "helloCard" => metadata.hello_card,
           "principal" => %{
             "kind" => "wallet",
             "wallet_address" => claims["sub"],

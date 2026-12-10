@@ -31,7 +31,8 @@ MAX_LEASE_CACHE = 2000
 MAX_LOCAL_REPLAYS = 10000
 CLOCK_TOLERANCE_SECONDS = 120.0
 
-# The headers an agent signs. Only these go to SIWA; the body never does.
+# The headers an agent signs (plus optional x-siwa-hello-card). Only these go to SIWA;
+# the request body never does.
 SIGNED_HEADERS = (
     "x-siwa-signature",
     "x-siwa-signature-input",
@@ -41,6 +42,7 @@ SIGNED_HEADERS = (
     "x-agent-wallet-address",
     "x-agent-chain-id",
     "x-siwa-pq-key-id",
+    "x-siwa-hello-card",
     "content-digest",
 )
 
@@ -90,7 +92,8 @@ def _try_read_lease(key: str | None, authority: str, headers: dict[str, str]):
     if not key or not receipt or not signature:
         return None
 
-    cache_key = _sha256_hex(f"{key}\n{authority}\n{receipt}")
+    hello_card = headers.get("x-siwa-hello-card", "")
+    cache_key = _sha256_hex(f"{key}\n{authority}\n{receipt}\n{hello_card}")
     now = time.time()
 
     with _lease_lock:
@@ -153,7 +156,8 @@ def _store_read_lease(key: str | None, authority: str, headers: dict[str, str], 
     if expires_at is None or expires_at <= now:
         return
 
-    cache_key = _sha256_hex(f"{key}\n{authority}\n{receipt}")
+    hello_card = headers.get("x-siwa-hello-card", "")
+    cache_key = _sha256_hex(f"{key}\n{authority}\n{receipt}\n{hello_card}")
     with _lease_lock:
         if cache_key not in _lease_cache and len(_lease_cache) >= MAX_LEASE_CACHE:
             _lease_cache.popitem(last=False)
@@ -333,6 +337,7 @@ class PracticeSite(BaseHTTPRequestHandler):
                 "effectivePolicy": agent.get("effectivePolicy"),
                 "listing": agent["agentRegistration"],
                 "person": agent["agentBook"],
+                "helloCard": agent.get("helloCard"),
             },
         )
 

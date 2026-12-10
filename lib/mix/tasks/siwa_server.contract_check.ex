@@ -75,6 +75,8 @@ defmodule Mix.Tasks.SiwaServer.ContractCheck do
     {"DELETE", "/api/control/v1/sites/{id}/blocked-agents/{block_id}"} =>
       MapSet.new(~w(200 401 404 503)),
     {"GET", "/api/control/v1/sites/{id}/events"} => MapSet.new(~w(200 400 401 404 422 503)),
+    {"GET", "/api/control/v1/sites/{id}/agents"} => MapSet.new(~w(200 400 401 404 422 503)),
+    {"GET", "/api/control/v1/sites/{id}/stats"} => MapSet.new(~w(200 400 401 404 422 503)),
     {"POST", "/api/control/v1/billing/checkout"} =>
       MapSet.new(~w(200 400 401 404 409 413 415 422 502 503)),
     {"POST", "/api/control/v1/billing/portal"} =>

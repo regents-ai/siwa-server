@@ -263,6 +263,8 @@ defmodule SiwaServerWeb.Plugs.ScannerTarpit do
        do: true
 
   defp site_to_service_route?("GET", ["api", "control", "v1", "sites", _id, "events"]), do: true
+  defp site_to_service_route?("GET", ["api", "control", "v1", "sites", _id, "agents"]), do: true
+  defp site_to_service_route?("GET", ["api", "control", "v1", "sites", _id, "stats"]), do: true
 
   defp site_to_service_route?("POST", ["api", "control", "v1", "billing", action])
        when action in ["checkout", "portal"],

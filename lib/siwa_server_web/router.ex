@@ -162,6 +162,8 @@ defmodule SiwaServerWeb.Router do
     post "/sites/:id/blocked-agents", ControlController, :block_agent
     delete "/sites/:id/blocked-agents/:block_id", ControlController, :unblock_agent
     get "/sites/:id/events", ControlController, :site_events
+    get "/sites/:id/agents", ControlController, :site_agents
+    get "/sites/:id/stats", ControlController, :site_stats
   end
 
   scope "/api/control/v1/billing", SiwaServerWeb do

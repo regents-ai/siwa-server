@@ -2227,6 +2227,74 @@ paths:
                 $ref: "#/components/schemas/ErrorEnvelope"
         "503":
           $ref: "#/components/responses/ControlNotConfigured"
+  /api/control/v1/sites/{id}/agents:
+    parameters:
+      - $ref: "#/components/parameters/SiteId"
+    get:
+      operationId: listControlSiteAgents
+      summary: List rich per-agent roster for a site
+      tags: [control]
+      security:
+        - ControlToken: []
+      responses:
+        "200":
+          description: Site agent roster (site_agents)
+          content:
+            application/json:
+              schema:
+                type: object
+        "400":
+          description: Unexpected query parameters
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "401":
+          $ref: "#/components/responses/ControlTokenInvalid"
+        "404":
+          $ref: "#/components/responses/ControlNotFound"
+        "422":
+          description: Invalid limit parameter
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "503":
+          $ref: "#/components/responses/ControlNotConfigured"
+  /api/control/v1/sites/{id}/stats:
+    parameters:
+      - $ref: "#/components/parameters/SiteId"
+    get:
+      operationId: getControlSiteStats
+      summary: Get per-site daily verification and unique-agent time-series statistics
+      tags: [control]
+      security:
+        - ControlToken: []
+      responses:
+        "200":
+          description: Per-site daily verification stats (site_stats)
+          content:
+            application/json:
+              schema:
+                type: object
+        "400":
+          description: Unexpected query parameters
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "401":
+          $ref: "#/components/responses/ControlTokenInvalid"
+        "404":
+          $ref: "#/components/responses/ControlNotFound"
+        "422":
+          description: Invalid days parameter
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "503":
+          $ref: "#/components/responses/ControlNotConfigured"
   /api/control/v1/billing/checkout:
     post:
       operationId: startControlCheckout

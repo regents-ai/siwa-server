@@ -798,4 +798,75 @@ pol_pq = :crypto.sign(:mldsa65, :none, pol_ch["pqSigningPrefix"] <> pol_ch["mess
 {:ok, %{"data" => st_final}} = Lifecycle.status(%{"wallet_address" => pq_addr, "chain_id" => "8453"})
 assert.(st_final["effectivePolicy"] == "pq_only" and length(st_final["activeCredentials"]) == 1 and st_final["revokedCount"] == 1, "Final PQ status must reflect pq_only, 1 active, 1 revoked")
 
-IO.puts("  OK: smoke_elixir.exs passed all 12 sections")
+IO.puts("  -> 13. Hello Card verification, per-site rich agent roster & daily activity stats")
+orig_siwa_hc = Application.fetch_env!(:siwa_server, :siwa)
+ed_seed = :crypto.strong_rand_bytes(32)
+{pq_hc_pub, pq_hc_priv} = :crypto.generate_key(:mldsa65, [])
+Application.put_env(
+  :siwa_server,
+  :siwa,
+  orig_siwa_hc
+  |> Keyword.put(:card_keys, [ed_seed])
+  |> Keyword.put(:card_pq_keys, [{pq_hc_pub, pq_hc_priv}])
+)
+
+try do
+  now_hc = DateTime.utc_now() |> DateTime.truncate(:second)
+  hc_claims = %{
+    "cardId" => Base.url_encode64(:crypto.strong_rand_bytes(16), padding: false),
+    "subject" => sb_subject,
+    "name" => "Smoke Agent",
+    "person" => "rg_person_smoke_42",
+    "pairedAt" => DateTime.to_iso8601(now_hc),
+    "pairedOn" => "regents",
+    "issuedAt" => DateTime.to_iso8601(now_hc),
+    "expiresAt" => now_hc |> DateTime.add(3600) |> DateTime.to_iso8601()
+  }
+
+  # Sign an EdDSA Hello Card using the exact same compact JWS format as HelloCard.issue/2
+  ed_jwk = hd(SiwaServer.HelloCard.jwks()["keys"])
+  hdr_ed = Base.url_encode64(Jason.encode!(%{"alg" => "EdDSA", "typ" => "siwa-hello-card+jws", "kid" => ed_jwk["kid"]}), padding: false)
+  pay_ed = Base.url_encode64(Jason.encode!(hc_claims), padding: false)
+  sig_ed = :crypto.sign(:eddsa, :none, hdr_ed <> "." <> pay_ed, [ed_seed, :ed25519])
+  ed_card = hdr_ed <> "." <> pay_ed <> "." <> Base.url_encode64(sig_ed, padding: false)
+
+  {:ok, verified_ed} = SiwaServer.HelloCard.verify(ed_card, sb_subject)
+  assert.(verified_ed["person"] == "rg_person_smoke_42" and verified_ed["pairedOn"] == "regents" and verified_ed["alg"] == "EdDSA", "EdDSA HelloCard.verify must succeed")
+
+  # Wrong subject must fail closed
+  {:error, :invalid_hello_card_claims} = SiwaServer.HelloCard.verify(ed_card, "eip155:8453:0x0000000000000000000000000000000000000099")
+
+  # Verify an ML-DSA-65 Hello Card too
+  pq_jwk = Enum.find(SiwaServer.HelloCard.jwks()["keys"], &(&1["alg"] == "ML-DSA-65"))
+  hdr_pq = Base.url_encode64(Jason.encode!(%{"alg" => "ML-DSA-65", "typ" => "siwa-hello-card+jws", "kid" => pq_jwk["kid"]}), padding: false)
+  sig_pq_hc = :crypto.sign(:mldsa65, :none, hdr_pq <> "." <> pay_ed, pq_hc_priv)
+  pq_card = hdr_pq <> "." <> pay_ed <> "." <> Base.url_encode64(sig_pq_hc, padding: false)
+  {:ok, verified_pq_hc} = SiwaServer.HelloCard.verify(pq_card, sb_subject)
+  assert.(verified_pq_hc["alg"] == "ML-DSA-65" and verified_pq_hc["name"] == "Smoke Agent", "ML-DSA-65 HelloCard.verify must succeed")
+
+  # Send a signed HTTP request carrying x-siwa-hello-card to sb_site and verify roster + stats + event capture!
+  {:ok, hc_req} = Siwa.RequestAuth.sign_request(%{method: "GET", path: "/api/hc-check", authority: "localhost:4123", headers: %{}}, sb_session, v2_signer)
+  hc_headers = Map.put(hc_req.headers, "x-siwa-hello-card", ed_card)
+  {:ok, %{"data" => hc_data}} =
+    HttpVerifier.verify_for_key(
+      %{"method" => "GET", "path" => "/api/hc-check", "authority" => "localhost:4123", "headers" => hc_headers},
+      sb_key,
+      "policy-sb"
+    )
+  assert.(is_map(hc_data["helloCard"]) and hc_data["helloCard"]["person"] == "rg_person_smoke_42", "http-verify must return verified helloCard")
+
+  {:ok, sb_roster} = Customers.list_site_agents(did_pol, sb_site.id, %{})
+  hc_agent = Enum.find(sb_roster, &(&1.subject == sb_subject))
+  assert.(not is_nil(hc_agent) and hc_agent.verified_requests >= 1 and hc_agent.hello_card_paired_on == "regents" and hc_agent.hello_card_person == "rg_person_smoke_42", "SiteAgent roster must capture request counts and Hello Card metadata")
+
+  {:ok, sb_stats} = Customers.site_stats(did_pol, sb_site.id, %{"days" => "7"})
+  assert.(length(sb_stats["series"]) == 7 and sb_stats["totals"]["verifiedRequests"] >= 1 and sb_stats["totals"]["distinctAgents"] >= 1, "SiteDailyStat must return 7-day series and positive totals")
+
+  {:ok, sb_events_latest} = Customers.list_site_events(did_pol, sb_site.id, %{"limit" => "5"})
+  hc_ev = Enum.find(sb_events_latest, &(&1.path == "/api/hc-check"))
+  assert.(not is_nil(hc_ev) and hc_ev.hello_card_paired_on == "regents" and hc_ev.hello_card_person == "rg_person_smoke_42", "SiteVerificationEvent must persist Hello Card metadata")
+after
+  Application.put_env(:siwa_server, :siwa, orig_siwa_hc)
+end
+
+IO.puts("  OK: smoke_elixir.exs passed all 13 sections")

@@ -31,6 +31,8 @@ defmodule SiwaServer.Customers.SiteBlockedAgent do
   @doc "Validates a new per-site denylist entry."
   @spec create_changeset(t(), map()) :: Ecto.Changeset.t()
   def create_changeset(entry \\ %__MODULE__{}, attrs) do
+    attrs = normalize_kind_alias(attrs)
+
     entry
     |> cast(attrs, [:site_id, :kind, :value, :reason])
     |> validate_required([:site_id, :kind, :value])
@@ -44,6 +46,10 @@ defmodule SiwaServer.Customers.SiteBlockedAgent do
     )
     |> foreign_key_constraint(:site_id)
   end
+
+  defp normalize_kind_alias(%{"kind" => "human_id"} = attrs), do: Map.put(attrs, "kind", "human")
+  defp normalize_kind_alias(%{kind: "human_id"} = attrs), do: Map.put(attrs, :kind, :human)
+  defp normalize_kind_alias(attrs), do: attrs
 
   defp normalize_reason(nil), do: nil
 

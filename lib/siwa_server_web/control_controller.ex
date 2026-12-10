@@ -62,9 +62,12 @@ defmodule SiwaServerWeb.ControlController do
   end
 
   def agents(conn, _params) do
-    with {:ok, {agents, next}} <- Customers.agents(conn.assigns.did, conn.query_params),
+    with {:ok, {agents, summaries, next}} <- Customers.agents(conn.assigns.did, conn.query_params),
          do:
-           answer(conn, :ok, "agents", %{"agents" => Enum.map(agents, &agent/1), "next" => next})
+           answer(conn, :ok, "agents", %{
+             "agents" => Enum.map(agents, &agent(&1, Map.get(summaries, &1.subject))),
+             "next" => next
+           })
   end
 
   def create_customer(conn, _params) do
@@ -149,6 +152,19 @@ defmodule SiwaServerWeb.ControlController do
            })
   end
 
+  def site_agents(conn, %{"id" => id}) do
+    with {:ok, agents} <- Customers.list_site_agents(conn.assigns.did, id, conn.query_params),
+         do:
+           answer(conn, :ok, "site_agents", %{
+             "agents" => Enum.map(agents, &site_agent/1)
+           })
+  end
+
+  def site_stats(conn, %{"id" => id}) do
+    with {:ok, stats} <- Customers.site_stats(conn.assigns.did, id, conn.query_params),
+         do: answer(conn, :ok, "site_stats", stats)
+  end
+
   defp answer(conn, status, code, data) do
     conn
     |> put_status(status)
@@ -208,13 +224,65 @@ defmodule SiwaServerWeb.ControlController do
     }
   end
 
-  defp agent(agent) do
-    %{
+  defp agent(agent, summary) do
+    base = %{
       "subject" => agent.subject,
       "firstVerifiedAt" => time(agent.first_verified_at),
       "firstSiteId" => agent.first_site_id
     }
+
+    case summary do
+      nil ->
+        base
+
+      %{} = s ->
+        Map.merge(base, %{
+          "lastSeenAt" => time(s.last_seen_at),
+          "verifiedRequests" => s.verified_requests,
+          "refusedRequests" => s.refused_requests,
+          "effectivePolicy" => s.effective_policy,
+          "pqKeyId" => s.pq_key_id,
+          "agentBook" => format_agent_book(s.agent_book_human_id, s.agent_book_agent_count),
+          "erc8004" => format_erc8004(s.erc8004_agent_id, s.erc8004_profile_url),
+          "helloCard" =>
+            format_hello_card(s.hello_card_paired_on, s.hello_card_name, s.hello_card_person)
+        })
+    end
   end
+
+  defp site_agent(entry) do
+    %{
+      "id" => entry.id,
+      "subject" => entry.subject,
+      "firstSeenAt" => time(entry.first_seen_at),
+      "lastSeenAt" => time(entry.last_seen_at),
+      "verifiedRequests" => entry.verified_requests,
+      "refusedRequests" => entry.refused_requests,
+      "effectivePolicy" => entry.effective_policy,
+      "pqKeyId" => entry.pq_key_id,
+      "agentBook" => format_agent_book(entry.agent_book_human_id, entry.agent_book_agent_count),
+      "erc8004" => format_erc8004(entry.erc8004_agent_id, entry.erc8004_profile_url),
+      "helloCard" =>
+        format_hello_card(
+          entry.hello_card_paired_on,
+          entry.hello_card_name,
+          entry.hello_card_person
+        )
+    }
+  end
+
+  defp format_agent_book(nil, _count), do: nil
+
+  defp format_agent_book(human_id, count),
+    do: %{"humanId" => human_id, "agentCount" => count}
+
+  defp format_erc8004(nil, _url), do: nil
+  defp format_erc8004(agent_id, url), do: %{"agentId" => agent_id, "profileUrl" => url}
+
+  defp format_hello_card(nil, _name, _person), do: nil
+
+  defp format_hello_card(paired_on, name, person),
+    do: %{"pairedOn" => paired_on, "name" => name, "person" => person}
 
   defp site(site) do
     %{
@@ -287,6 +355,14 @@ defmodule SiwaServerWeb.ControlController do
       "effectivePolicy" => event.effective_policy,
       "hasAgentBook" => event.has_agent_book,
       "hasErc8004" => event.has_erc8004,
+      "agentBookHumanId" => event.agent_book_human_id,
+      "erc8004AgentId" => event.erc8004_agent_id,
+      "helloCard" =>
+        format_hello_card(
+          event.hello_card_paired_on,
+          event.hello_card_name,
+          event.hello_card_person
+        ),
       "latencyMs" => event.latency_ms,
       "recordedAt" => time(event.inserted_at)
     }

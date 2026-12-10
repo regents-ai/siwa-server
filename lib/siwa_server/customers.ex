@@ -34,8 +34,10 @@ defmodule SiwaServer.Customers do
   alias SiwaServer.Customers.{
     Customer,
     Site,
+    SiteAgent,
     SiteBlockedAgent,
     SiteCredential,
+    SiteDailyStat,
     SiteFile,
     SiteVerificationEvent
   }
@@ -44,6 +46,11 @@ defmodule SiwaServer.Customers do
   @max_blocked_agents 1_000
   @default_events_limit 25
   @max_events_limit 100
+  @default_site_agents_limit 50
+  @max_site_agents_limit 100
+  @default_stats_days 30
+  @min_stats_days 7
+  @max_stats_days 90
   @internal_owner_did "internal:regents"
   @internal_customer_name "Regents Internal"
 
@@ -78,13 +85,18 @@ defmodule SiwaServer.Customers do
 
   @doc """
   The agents counted in the customer's current period, a page at a time
-  (`SiwaServer.Billing.agents/2`), and the cursor for the next page.
+  (`SiwaServer.Billing.agents/2`), enriched with per-agent activity summaries
+  across the customer's sites, and the cursor for the next page.
   """
-  @spec agents(did(), map()) :: {:ok, {[ActiveAgent.t()], String.t() | nil}} | refusal()
+  @spec agents(did(), map()) ::
+          {:ok, {[ActiveAgent.t()], %{String.t() => map()}, String.t() | nil}} | refusal()
   def agents(did, params) do
     with {:ok, params} <- query(params, ~w(after limit)),
          {:ok, customer} <- fetch_customer(did),
-         do: Billing.agents(customer, params)
+         {:ok, {rows, next}} <- Billing.agents(customer, params) do
+      summaries = SiteAgent.summaries_for_customer(customer.id, Enum.map(rows, & &1.subject))
+      {:ok, {rows, summaries, next}}
+    end
   end
 
   @doc """
@@ -418,6 +430,42 @@ defmodule SiwaServer.Customers do
     end
   end
 
+  @doc "Lists the rich per-agent roster for a site, most recently seen first."
+  @spec list_site_agents(did(), String.t(), map()) :: {:ok, [SiteAgent.t()]} | refusal()
+  def list_site_agents(did, site_id, params \\ %{}) do
+    with {:ok, params} <- query(params, ~w(limit)),
+         {:ok, limit} <-
+           parse_bounded_int(
+             params["limit"],
+             @default_site_agents_limit,
+             1,
+             @max_site_agents_limit,
+             "limit"
+           ),
+         {:ok, customer} <- fetch_customer(did),
+         {:ok, site} <- fetch_site(customer, site_id) do
+      {:ok, SiteAgent.list_for_site(site.id, limit)}
+    end
+  end
+
+  @doc "Returns daily verified/refused request and unique-agent time-series stats for a site."
+  @spec site_stats(did(), String.t(), map()) :: {:ok, map()} | refusal()
+  def site_stats(did, site_id, params \\ %{}) do
+    with {:ok, params} <- query(params, ~w(days)),
+         {:ok, days} <-
+           parse_bounded_int(
+             params["days"],
+             @default_stats_days,
+             @min_stats_days,
+             @max_stats_days,
+             "days"
+           ),
+         {:ok, customer} <- fetch_customer(did),
+         {:ok, site} <- fetch_site(customer, site_id) do
+      {:ok, SiteDailyStat.series_for_site(site.id, days)}
+    end
+  end
+
   @doc """
   Archives a site: it is kept with its audience, which no other site may take,
   and no longer listed or found, so its keys stop working.
@@ -677,25 +725,26 @@ defmodule SiwaServer.Customers do
     end
   end
 
-  defp parse_events_limit(nil), do: {:ok, @default_events_limit}
+  defp parse_events_limit(raw),
+    do: parse_bounded_int(raw, @default_events_limit, 1, @max_events_limit, "limit")
 
-  defp parse_events_limit(raw) when is_binary(raw) do
+  defp parse_bounded_int(nil, default, _min, _max, _field), do: {:ok, default}
+
+  defp parse_bounded_int(raw, _default, min, max, field) when is_binary(raw) do
     case Integer.parse(raw) do
-      {n, ""} when n in 1..@max_events_limit ->
+      {n, ""} when n >= min and n <= max ->
         {:ok, n}
 
       _invalid ->
         {:error,
-         {422, "control_request_invalid",
-          "limit must be an integer between 1 and #{@max_events_limit}"}}
+         {422, "control_request_invalid", "#{field} must be an integer between #{min} and #{max}"}}
     end
   end
 
-  defp parse_events_limit(_invalid),
-    do:
-      {:error,
-       {422, "control_request_invalid",
-        "limit must be an integer between 1 and #{@max_events_limit}"}}
+  defp parse_bounded_int(_invalid, _default, min, max, field) do
+    {:error,
+     {422, "control_request_invalid", "#{field} must be an integer between #{min} and #{max}"}}
+  end
 
   defp fetch_blocked_agent(site, id) do
     with {:ok, id} <- Ecto.UUID.cast(id),

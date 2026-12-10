@@ -7,7 +7,7 @@
 // It answers every request at http://localhost:4000 with the agent that signed it.
 // In your own server, import `checkAgent` and call it with a standard Request.
 // Guide: https://siwa.regents.sh/websites.md
-import { createHash } from "node:crypto";
+import { createHash, createPublicKey, verify as cryptoVerify } from "node:crypto";
 import { realpathSync } from "node:fs";
 import { createServer } from "node:http";
 import { pathToFileURL } from "node:url";
@@ -17,8 +17,10 @@ const DEFAULT_TIMEOUT_MS = 10_000;
 const MAX_LEASE_CACHE = 2_000;
 const MAX_LOCAL_REPLAYS = 10_000;
 const CLOCK_TOLERANCE_MS = 120_000;
+const JWKS_TTL_MS = 600_000;
 
-// The headers an agent signs. Only these go to SIWA; the body never does.
+// The headers an agent signs (plus optional x-siwa-hello-card). Only these go to SIWA;
+// the request body never does.
 const SIGNED_HEADERS = [
   "x-siwa-signature",
   "x-siwa-signature-input",
@@ -28,17 +30,119 @@ const SIGNED_HEADERS = [
   "x-agent-wallet-address",
   "x-agent-chain-id",
   "x-siwa-pq-key-id",
+  "x-siwa-hello-card",
   "content-digest",
 ];
 
-// Bounded local read-only lease cache (opt-in via `{ readOnly: true }`).
+// Bounded local read-only lease cache (opt-in via `{ readOnly: true }`) & JWKS cache.
 const leaseCache = new Map();
 const localReplays = new Map();
+let jwksCache = { url: null, keys: null, expiresAtMs: 0 };
 
-/** Clears cached read-only leases and local replay entries (for tests or key rotation). */
+/** Clears cached read-only leases, local replay entries, and cached JWKS keys. */
 export function clearLeaseCache() {
   leaseCache.clear();
   localReplays.clear();
+  jwksCache = { url: null, keys: null, expiresAtMs: 0 };
+}
+
+function decodeBase64UrlJson(segment) {
+  try {
+    return JSON.parse(Buffer.from(segment, "base64url").toString("utf8"));
+  } catch {
+    return null;
+  }
+}
+
+async function fetchJwks(jwksUrl, timeoutMs) {
+  const now = Date.now();
+  if (jwksCache.keys && jwksCache.url === jwksUrl && now < jwksCache.expiresAtMs) {
+    return jwksCache.keys;
+  }
+  const resp = await fetch(jwksUrl, {
+    method: "GET",
+    headers: { accept: "application/json" },
+    redirect: "manual",
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+  if (resp.status !== 200) return [];
+  const body = await resp.json().catch(() => null);
+  const keys = Array.isArray(body?.keys) ? body.keys : [];
+  jwksCache = { url: jwksUrl, keys, expiresAtMs: now + JWKS_TTL_MS };
+  return keys;
+}
+
+/**
+ * Cryptographically verifies a compact `siwa-hello-card+jws` Ed25519 Hello Card
+ * against `/.well-known/jwks.json`, checking signature, expiry, and subject binding.
+ * Returns the verified Hello Card claims object, or `null` if invalid/expired/mismatched.
+ */
+export async function verifyHelloCard(
+  cardToken,
+  expectedSubject = null,
+  { jwksUrl = `${SERVICE}/.well-known/jwks.json`, timeoutMs = DEFAULT_TIMEOUT_MS } = {},
+) {
+  if (typeof cardToken !== "string") return null;
+  const parts = cardToken.trim().split(".");
+  if (parts.length !== 3) return null;
+
+  const [hdrB64, payB64, sigB64] = parts;
+  const header = decodeBase64UrlJson(hdrB64);
+  const payload = decodeBase64UrlJson(payB64);
+  if (!header || !payload || header.typ !== "siwa-hello-card+jws" || header.alg !== "EdDSA") {
+    return null;
+  }
+
+  const required = ["cardId", "subject", "name", "person", "pairedAt", "pairedOn", "issuedAt", "expiresAt"];
+  if (!required.every((k) => typeof payload[k] === "string" && payload[k].length > 0)) {
+    return null;
+  }
+  if (expectedSubject && payload.subject.toLowerCase() !== expectedSubject.toLowerCase()) {
+    return null;
+  }
+  const expMs = Date.parse(payload.expiresAt);
+  if (!Number.isFinite(expMs) || expMs <= Date.now()) {
+    return null;
+  }
+
+  let keys;
+  try {
+    keys = await fetchJwks(jwksUrl, timeoutMs);
+  } catch {
+    return null;
+  }
+
+  const candidates = keys.filter(
+    (k) =>
+      k?.kty === "OKP" &&
+      k?.crv === "Ed25519" &&
+      typeof k?.x === "string" &&
+      (!header.kid || k.kid === header.kid),
+  );
+  const signingInput = Buffer.from(`${hdrB64}.${payB64}`, "ascii");
+  const sigBytes = Buffer.from(sigB64, "base64url");
+
+  for (const jwk of candidates) {
+    try {
+      const pubKey = createPublicKey({ key: jwk, format: "jwk" });
+      if (cryptoVerify(null, signingInput, pubKey, sigBytes)) {
+        return {
+          cardId: payload.cardId,
+          subject: payload.subject,
+          name: payload.name,
+          person: payload.person,
+          pairedAt: payload.pairedAt,
+          pairedOn: payload.pairedOn,
+          issuedAt: payload.issuedAt,
+          expiresAt: payload.expiresAt,
+          alg: header.alg,
+        };
+      }
+    } catch {
+      // try next matching key
+    }
+  }
+  return null;
 }
 
 const sha256Hex = (value) => createHash("sha256").update(value).digest("hex");
@@ -68,7 +172,8 @@ function tryReadLease(key, authority, headers) {
   const sigInput = headers["x-siwa-signature-input"] ?? "";
   if (!key || !receipt || !signature) return null;
 
-  const cacheKey = sha256Hex(`${key}\n${authority}\n${receipt}`);
+  const helloCard = headers["x-siwa-hello-card"] ?? "";
+  const cacheKey = sha256Hex(`${key}\n${authority}\n${receipt}\n${helloCard}`);
   const entry = leaseCache.get(cacheKey);
   if (!entry) return null;
 
@@ -129,7 +234,8 @@ function storeReadLease(key, authority, headers, agent) {
   const expiresAtMs = Date.parse(agent.leaseExpiresAt);
   if (!Number.isFinite(expiresAtMs) || expiresAtMs <= Date.now()) return;
 
-  const cacheKey = sha256Hex(`${key}\n${authority}\n${receipt}`);
+  const helloCard = headers["x-siwa-hello-card"] ?? "";
+  const cacheKey = sha256Hex(`${key}\n${authority}\n${receipt}\n${helloCard}`);
   if (leaseCache.size >= MAX_LEASE_CACHE && !leaseCache.has(cacheKey)) {
     const oldest = leaseCache.keys().next().value;
     if (oldest !== undefined) leaseCache.delete(oldest);
@@ -324,6 +430,7 @@ if (isMainModule()) {
       effectivePolicy: agent.effectivePolicy,
       listing: agent.agentRegistration,
       person: agent.agentBook,
+      helloCard: agent.helloCard ?? null,
     });
   }).listen(port, "localhost", () => {
     console.log(`practice site at http://localhost:${port}`);

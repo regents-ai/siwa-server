@@ -15,7 +15,7 @@ defmodule SiwaServer.Siwa.CleanupWorker do
 
   require Logger
 
-  alias SiwaServer.Customers.SiteVerificationEvent
+  alias SiwaServer.Customers.{SiteDailyStat, SiteVerificationEvent}
   alias SiwaServer.PostQuantum.Credentials
   alias SiwaServer.RateLimiter
   alias SiwaServer.Siwa.{ActivityStore, Challenge, ReplayStore}
@@ -39,7 +39,8 @@ defmodule SiwaServer.Siwa.CleanupWorker do
       {:replay_count, &ReplayStore.cleanup_expired/1},
       {:activity_count, &ActivityStore.cleanup_expired(now, &1)},
       {:rate_limit_count, &RateLimiter.cleanup_expired/1},
-      {:site_event_count, &SiteVerificationEvent.cleanup_expired/1}
+      {:site_event_count, &SiteVerificationEvent.cleanup_expired/1},
+      {:site_daily_agent_count, &SiteDailyStat.cleanup_expired_daily_agents/1}
     ]
 
     {counts, errors} =

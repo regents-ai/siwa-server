@@ -190,6 +190,7 @@ A `200` means the agent signed this exact request for your site. Its `data` hold
 | `leaseExpiresAt` / `leaseToken` | Present when `"lease": true` was requested on a read: expiry timestamp and compact Ed25519 JWS (`siwa-read-lease+jws`, verifiable against `/.well-known/jwks.json`). |
 | `agentRegistration` | The agent's listing in the public ERC-8004 agent registry on Base, or `null`. It has `agentId` (the registry and the agent's number in it), `tokenId` (the number alone), `registryUrl` (a page you can link to) and `profileUrl` (the listing's own profile, or `null`). |
 | `agentBook` | Optional evidence that multiple agent keys accepted the same World ID human identifier, or `null`. `humanId` is that anonymous identifier; `agentCount` is how many agents accepted it. It does not prove human approval of a specific request. |
+| `helloCard` | Optional cryptographically verified Hello Card when the agent sends `x-siwa-hello-card`, or `null`. Contains `pairedOn` (the Regent site that confirmed pairing), `name` (the agent's paired name there), `person` (opaque profile ID, never private PII), `pairedAt`, `issuedAt`, `expiresAt`, and `alg` (`EdDSA` or `ML-DSA-65`). Both starter helpers also forward `x-siwa-hello-card` automatically, and `siwa-site.mjs` exports `verifyHelloCard()` for standalone offline JWKS verification. |
 | `usage` | Production sites only. `newThisPeriod` is `true` on the agent's first check this billing period, the one that counts toward your bill, and `false` every time after. `activeThisPeriod` is always `true`: an agent you checked is active this period. |
 
 Other fields describe the signature and can be ignored.
@@ -220,6 +221,7 @@ badge of trust.
 | A `200` | The holder of that address's key signed this method, path, host and body, for your site, within the last five minutes, and SIWA has not passed this request before. | That the holder is an AI and not a person or a script. That it is honest, capable or able to pay. That it is the only key its operator holds. |
 | `agentRegistration` | The registry on Base names this address as the listing's owner or agent wallet. SIWA reads the registry again every few minutes and drops a listing that no longer does. | Anything the listing says. Its name, description and picture are the agent's own claims. |
 | `agentBook` | World's AgentBook names this person behind the address, and the agent signed to accept them. | Who the person is, or that they approved this request. The number is public; never use it as a secret. |
+| `helloCard` | `siwa-server` verified with `pairedOn` that this `subject` was paired with opaque profile `person` when the card was issued (24h lifetime), signed with Ed25519 or ML-DSA-65. | Real-world identity, email/social handles, or human approval of this specific request. |
 
 A signed request passes once. That stops a copied request from being used again; it does
 not make your own action happen once. If an agent's answer is lost and it sends the same

@@ -249,5 +249,105 @@ defmodule SiwaServer.HelloCard do
     }
   end
 
+  @doc """
+  Verifies a compact `siwa-hello-card+jws` (`EdDSA` or `ML-DSA-65`) issued by
+  this server against `SIWA_CARD_KEYS` / `SIWA_CARD_PQ_KEYS`, checking type,
+  cryptographic signature, expiry, required claims, and strict binding to
+  `expected_subject`.
+  """
+  @spec verify(String.t(), String.t()) :: {:ok, map()} | {:error, atom()}
+  def verify(token, expected_subject)
+      when is_binary(token) and is_binary(expected_subject) do
+    with [hdr_b64, pay_b64, sig_b64] <- String.split(token, ".", parts: 4),
+         {:ok, header} <- decode_json_segment(hdr_b64),
+         {:ok, payload} <- decode_json_segment(pay_b64),
+         {:ok, sig_bytes} <- Base.url_decode64(sig_b64, padding: false),
+         :ok <- check_header(header),
+         :ok <- verify_jws_signature(header, hdr_b64 <> "." <> pay_b64, sig_bytes),
+         {:ok, claims} <- validate_card_claims(payload, expected_subject) do
+      {:ok, Map.put(claims, "alg", header["alg"])}
+    else
+      {:error, reason} -> {:error, reason}
+      _invalid -> {:error, :malformed_hello_card}
+    end
+  end
+
+  def verify(_token, _expected_subject), do: {:error, :malformed_hello_card}
+
+  defp decode_json_segment(b64) do
+    with {:ok, raw} <- Base.url_decode64(b64, padding: false),
+         {:ok, %{} = map} <- Jason.decode(raw) do
+      {:ok, map}
+    else
+      _ -> {:error, :malformed_hello_card}
+    end
+  end
+
+  defp check_header(%{"typ" => @card_typ, "alg" => alg}) when alg in ["EdDSA", "ML-DSA-65"],
+    do: :ok
+
+  defp check_header(_other), do: {:error, :invalid_hello_card_header}
+
+  defp verify_jws_signature(%{"alg" => "EdDSA", "kid" => kid}, signing_input, sig_bytes) do
+    keys =
+      Config.card_keys()
+      |> Enum.map(fn seed ->
+        {pub, _} = :crypto.generate_key(:eddsa, :ed25519, seed)
+        {jwk(seed)["kid"], pub}
+      end)
+
+    verify_matching_key(keys, kid, fn pub ->
+      :crypto.verify(:eddsa, :none, signing_input, sig_bytes, [pub, :ed25519])
+    end)
+  end
+
+  defp verify_jws_signature(%{"alg" => "ML-DSA-65", "kid" => kid}, signing_input, sig_bytes) do
+    if :mldsa65 in :crypto.supports(:public_keys) do
+      keys =
+        Enum.map(Config.card_pq_keys(), fn {pub, priv} -> {pq_jwk({pub, priv})["kid"], pub} end)
+
+      verify_matching_key(keys, kid, fn pub ->
+        :crypto.verify(:mldsa65, :none, signing_input, sig_bytes, pub)
+      end)
+    else
+      {:error, :pq_algorithm_unsupported}
+    end
+  end
+
+  defp verify_jws_signature(_header, _signing_input, _sig_bytes),
+    do: {:error, :invalid_hello_card_signature}
+
+  defp verify_matching_key(keys, kid, verify_fn) do
+    candidates =
+      if is_binary(kid) and kid != "",
+        do: Enum.filter(keys, &(elem(&1, 0) == kid)),
+        else: keys
+
+    if Enum.any?(candidates, fn {_k, pub} -> safe_crypto_verify(verify_fn, pub) end),
+      do: :ok,
+      else: {:error, :invalid_hello_card_signature}
+  end
+
+  defp safe_crypto_verify(verify_fn, pub) do
+    verify_fn.(pub) == true
+  rescue
+    _ -> false
+  end
+
+  defp validate_card_claims(payload, expected_subject) do
+    required = ~w(cardId subject name person pairedAt pairedOn issuedAt expiresAt)
+
+    with true <- Enum.all?(required, &text?(payload[&1])),
+         true <- String.downcase(payload["subject"]) == String.downcase(expected_subject),
+         {:ok, expires_at, _offset} <- DateTime.from_iso8601(payload["expiresAt"]),
+         :gt <- DateTime.compare(expires_at, DateTime.utc_now()) do
+      {:ok, Map.take(payload, required)}
+    else
+      :lt -> {:error, :hello_card_expired}
+      :eq -> {:error, :hello_card_expired}
+      _ -> {:error, :invalid_hello_card_claims}
+    end
+  end
+
   defp encode(bytes), do: Base.url_encode64(bytes, padding: false)
 end

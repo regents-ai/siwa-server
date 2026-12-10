@@ -35,6 +35,11 @@ defmodule SiwaServer.Customers.SiteVerificationEvent do
     field :effective_policy, :string
     field :has_agent_book, :boolean, default: false
     field :has_erc8004, :boolean, default: false
+    field :agent_book_human_id, :string
+    field :erc8004_agent_id, :string
+    field :hello_card_paired_on, :string
+    field :hello_card_name, :string
+    field :hello_card_person, :string
     field :latency_ms, :integer, default: 0
     field :inserted_at, :utc_datetime_usec
   end
@@ -59,6 +64,11 @@ defmodule SiwaServer.Customers.SiteVerificationEvent do
       effective_policy: attrs[:effective_policy],
       has_agent_book: to_bool(attrs[:has_agent_book]),
       has_erc8004: to_bool(attrs[:has_erc8004]),
+      agent_book_human_id: truncate(attrs[:agent_book_human_id], 128),
+      erc8004_agent_id: truncate(attrs[:erc8004_agent_id], 128),
+      hello_card_paired_on: truncate(attrs[:hello_card_paired_on], 80),
+      hello_card_name: truncate(attrs[:hello_card_name], 200),
+      hello_card_person: truncate(attrs[:hello_card_person], 200),
       latency_ms: max(attrs[:latency_ms] || 0, 0),
       inserted_at: now
     }
