@@ -5,6 +5,10 @@ a release moves those lines under its date. Which version and commit each releas
 
 ## Unreleased
 
+## 10 December 2026, Price v2 billing (500 free active agents/mo, $0.049/agent above) and regents.sh/siwa console
+
+- **Stripe Price v2 live (`v132`–`v133`).** Replaced the $99/mo + $0.099/agent Price v1 schedule with Price v2 (`lookup_key: "siwa_active_agents_monthly_v2"`, live `STRIPE_PRICE_ID=price_1UlCUKRo8Z6It8bYnf4iCsnE`, retaining Price v1 `price_1UlBwjRo8Z6It8bYrn2yQC3D` in `STRIPE_ACCEPTED_PRICE_IDS`): first 500 active agents per month free ($0) with a card on file, $0.049/active agent/month above 500, and a $0 minimum spend cap (`20261210190000_update_billing_price_v2_constraints.exs` lowers `cap_cents >= 0` and `max_agents >= 500`). Updated `priv/static/regent-services-contract.openapiv3.yaml` and `priv/static/websites.md` (now pointing to `https://regents.sh/siwa/console`).
+
 ## 10 December 2026, Keyed verification cutover, legacy table retirement, and Stripe live billing
 
 - **Stripe live-mode billing activated (`v131`).** Cut over `siwa-server` from Stripe test mode to live mode (`STRIPE_PRICE_ID=price_1UlBwjRo8Z6It8bYrn2yQC3D`, meter `siwa_active_agents`, restricted live API key and live webhook secret staged on Fly) after converting `Regent Demo` (`demo.regents.sh`) to `:internal` and detaching test-mode Stripe IDs on `Regents-Test`; added `SiwaServer.Customers.convert_customer_to_internal!/1` and `scripts/stripe-live-cutover.sh`.

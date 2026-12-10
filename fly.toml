@@ -24,8 +24,11 @@ kill_timeout = "60s"
   # The event name of the Stripe meter SIWA bills on, the same in every Stripe account
   # (mix siwa_server.stripe_setup prints it).
   STRIPE_METER_EVENT_NAME = "siwa_active_agents"
-  # Live Stripe Price v1 ($99/mo + $0.099/agent, provisioned via mix siwa_server.stripe_setup).
-  STRIPE_PRICE_ID = "price_1UlBwjRo8Z6It8bYrn2yQC3D"
+  # Live Stripe Price v2 (first 500 active agents/mo free, $0.049/agent above, $0 min cap;
+  # provisioned via SiwaServer.Billing.StripeSetup.run/0).
+  STRIPE_PRICE_ID = "price_1UlCUKRo8Z6It8bYnf4iCsnE"
+  # Retain live Price v1 as an accepted price id for zero-alert compatibility.
+  STRIPE_ACCEPTED_PRICE_IDS = "price_1UlBwjRo8Z6It8bYrn2yQC3D"
   # The sites whose pages a person may come back to from Stripe's checkout and billing pages.
   SIWA_PORTAL_ORIGINS = "https://template.regents.sh,https://regents.sh"
   SIWA_WALLET_ORIGINS = "patchbay=https://patchbay.help,patchbay=https://open.patchbay.help,regents=https://regents.sh,keyfleet=https://keyfleet.ai,keyfleet=https://regents-club.notebooks.keyfleet.ai,keyfleet=https://fleet-tech-classic.notebooks.keyfleet.ai,keyfleet=https://code.keyfleet.ai,techtree=https://techtree.sh,ash-template=https://template.regents.sh,regents-mobile=https://regents-mobile-server.fly.dev,autolaunch=https://autolaunch.sh,chainagent=https://chainagent.ai"
