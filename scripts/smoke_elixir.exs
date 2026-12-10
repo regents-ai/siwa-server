@@ -1,6 +1,6 @@
 # Behavioral smoke suite for siwa-server against an ephemeral PostgreSQL DB.
 # Executed via `./scripts/smoke.sh` (`make smoke`).
-alias SiwaServer.{AgentRegistration, Billing, Config, DailyStats, PostQuantum.Credentials, Repo}
+alias SiwaServer.{AgentRegistration, Billing, Config, Customers, DailyStats, PostQuantum.Credentials, Repo}
 alias SiwaServer.AgentRegistration.Multicall
 alias SiwaServer.Billing.{Notice, Period, Subscription}
 alias SiwaServer.Customers.Customer
@@ -469,4 +469,50 @@ DailyStats.reset!()
 {:ok, recovered, :fresh} = DailyStats.snapshot()
 assert.(hd(recovered["series"])["total_all_time"] == 37, "Expected full recovery (35 + 2 from section 6b)")
 
-IO.puts("  OK: smoke_elixir.exs passed all 8 sections")
+IO.puts("  -> 9. Legacy shared_identity_* retired, internal site provisioning & customer conversion")
+%{rows: [[r1, r2, r3]]} =
+  Repo.query!(
+    "SELECT to_regclass('public.shared_identity_records'), to_regclass('public.shared_identity_registration_intents'), to_regclass('public.shared_identity_siwa_nonces')"
+  )
+
+assert.(is_nil(r1) and is_nil(r2) and is_nil(r3), "All three shared_identity_* tables must be dropped")
+
+provisioned = Customers.provision_internal_sites!()
+assert.(Enum.any?(provisioned, &(&1.audience == "regents")), "Internal regents site must be provisioned")
+internal_key = Customers.issue_internal_site_key!("regents")
+assert.(String.starts_with?(internal_key, "siwa_sk_live_"), "Internal site key must be siwa_sk_live_*")
+
+# Verify internal site key works even when SIWA_ALLOW_KEYLESS_VERIFY=false!
+orig_siwa_int = Application.fetch_env!(:siwa_server, :siwa)
+Application.put_env(:siwa_server, :siwa, Keyword.put(orig_siwa_int, :allow_keyless_verify, false))
+try do
+  {:ok, int_req} =
+    Siwa.RequestAuth.sign_request(
+      %{method: "GET", path: "/api/agents/v1/whoami", authority: "regents.sh", headers: %{}},
+      v2_session,
+      v2_signer
+    )
+
+  {:ok, %{"code" => "http_envelope_valid", "data" => int_data}} =
+    HttpVerifier.verify_for_key(
+      %{
+        "method" => "GET",
+        "path" => "/api/agents/v1/whoami",
+        "authority" => "regents.sh",
+        "headers" => int_req.headers
+      },
+      internal_key,
+      "regents"
+    )
+
+  assert.(int_data["subject"] == "eip155:8453:#{v2_addr}", "Internal keyed verify must return subject")
+  assert.(int_data["usage"]["activeThisPeriod"] == true, "Internal keyed verify must return usage")
+after
+  Application.put_env(:siwa_server, :siwa, orig_siwa_int)
+end
+
+converted = Customers.convert_customer_to_internal!(paid_cust.id)
+assert.(converted.kind == :internal and is_nil(converted.stripe_customer_id), "Customer must convert cleanly to :internal")
+{:ok, _int_period} = Billing.period_to_count(converted)
+
+IO.puts("  OK: smoke_elixir.exs passed all 9 sections")

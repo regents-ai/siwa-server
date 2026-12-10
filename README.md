@@ -701,8 +701,11 @@ The keys used to be files on the volume `siwa_data` (`vol_42k97729y72yy334`). v8
 signing had one refused request and signed nothing. v83 stopped mounting the volume, and it was
 deleted on 6 November 2026 (Sean "2. a").
 
-The table is on the database's protected-tables lock (Sean "1. a", 6 November 2026), as
-`shared_identity_records` is: deleting its rows or emptying it is refused, and dropping it fails.
+The table is on the database's protected-tables lock (Sean "1. a", 6 November 2026):
+deleting its rows or emptying it is refused, and dropping it fails. (The legacy
+`shared_identity_*` tables were audited at 0 rows and retired in `v128` via migration
+`20261210160000_drop_legacy_shared_identity_tables`, leaving `siwa_hosted_identities`
+protected.)
 
 **Backup.** The cluster's own backups hold the table: a full one each day and an incremental
 one each hour. List them read-only:

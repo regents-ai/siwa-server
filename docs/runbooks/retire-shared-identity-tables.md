@@ -1,6 +1,9 @@
 # Runbook: Retire Unused `shared_identity_*` Tables
 
-The database on `regent-siwa-prod` (`d1zj5omk7z3ryqkv`) still carries three legacy tables created in `priv/repo/migrations/20260616120000_create_shared_identity_tables.exs`:
+> [!NOTE]
+> **Completed (10 December 2026, `v128`):** Live read-only audit confirmed 0 rows across all three `shared_identity_*` tables and verified hourly Fly MPG backups (`20261210-150111I`). Scoped lock lift (dropping `regent_guard.keep_public__shared_identity_records`, `regent_guard_delete`/`regent_guard_truncate` on `shared_identity_records`, and its `regent_guard.protected_tables` entry while keeping `siwa_hosted_identities` and `siwa_request_replays` fully locked) and table drops shipped in `priv/repo/migrations/20261210160000_drop_legacy_shared_identity_tables.exs`. Kept below for historical reference.
+
+The database on `regent-siwa-prod` (`d1zj5omk7z3ryqkv`) previously carried three legacy tables created in `priv/repo/migrations/20260616120000_create_shared_identity_tables.exs`:
 
 - `shared_identity_records` *(currently covered by the production database's protected-tables lock alongside `siwa_hosted_identities` — see `README.md`)*
 - `shared_identity_registration_intents`

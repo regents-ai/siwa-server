@@ -28,11 +28,13 @@ defmodule SiwaServer.Customers do
 
   import Ecto.Query
 
-  alias SiwaServer.{Billing, RateLimiter, Repo}
+  alias SiwaServer.{Billing, Config, RateLimiter, Repo}
   alias SiwaServer.Billing.{ActiveAgent, Invoices, Period, Subscription}
   alias SiwaServer.Customers.{Customer, Site, SiteCredential, SiteFile}
 
   @max_keys 5
+  @internal_owner_did "internal:regents"
+  @internal_customer_name "Regents Internal"
 
   @type did :: String.t()
   @type refusal ::
@@ -354,6 +356,132 @@ defmodule SiwaServer.Customers do
   @doc "Whether a customer's site, archived ones included, holds `audience`."
   @spec site_audience?(String.t()) :: boolean()
   def site_audience?(audience), do: Repo.exists?(from s in Site, where: s.audience == ^audience)
+
+  @doc """
+  Operator helper (never exposed on the public Control API): ensures one
+  unbilled `:internal` customer (`owner_did: "internal:regents"`) exists and
+  provisions or syncs a verified `:production` site for every audience listed
+  in `SIWA_WALLET_ORIGINS`.
+  """
+  @spec provision_internal_sites!() :: [map()]
+  def provision_internal_sites! do
+    customer = ensure_internal_customer!()
+    now = DateTime.utc_now(:second)
+
+    Config.wallet_origins()
+    |> Enum.sort_by(&elem(&1, 0))
+    |> Enum.map(fn {audience, origins} ->
+      site = upsert_internal_site!(customer, audience, origins, now)
+      active_keys = active_key_count(site.id)
+
+      %{
+        audience: site.audience,
+        site_id: site.id,
+        origins: site.origins,
+        active_keys: active_keys
+      }
+    end)
+  end
+
+  @doc """
+  Operator helper (never exposed on the public Control API): issues a fresh
+  `siwa_sk_live_...` server key for one internal Regent audience listed in
+  `SIWA_WALLET_ORIGINS`, provisioning the internal customer and site first if
+  absent. Returns the raw key string so callers can pipe it directly into a
+  secret manager without printing it.
+  """
+  @spec issue_internal_site_key!(String.t()) :: String.t()
+  def issue_internal_site_key!(audience) when is_binary(audience) do
+    unless Map.has_key?(Config.wallet_origins(), audience) do
+      raise ArgumentError, "audience #{inspect(audience)} is not listed in SIWA_WALLET_ORIGINS"
+    end
+
+    customer = ensure_internal_customer!()
+    origins = Map.fetch!(Config.wallet_origins(), audience)
+    site = upsert_internal_site!(customer, audience, origins, DateTime.utc_now(:second))
+
+    {:ok, {key, _credential}} =
+      Repo.transact(fn ->
+        with {:ok, locked_site} <- fetch_site(customer, site.id, lock: true),
+             :ok <- room_for_key(locked_site) do
+          {raw_key, credential} = SiteCredential.new(locked_site)
+          {:ok, {raw_key, Repo.insert!(credential, log: false)}}
+        end
+      end)
+
+    key
+  end
+
+  @doc """
+  Operator helper for Stripe test-to-live transition: converts `customer_id`
+  to `kind: :internal` and clears any test-mode Stripe customer/subscription
+  fields so billing workers no longer report or reconcile it against Stripe.
+  """
+  @spec convert_customer_to_internal!(String.t()) :: Customer.t()
+  def convert_customer_to_internal!(customer_id) when is_binary(customer_id) do
+    customer = Repo.get!(Customer, customer_id)
+
+    customer
+    |> Ecto.Changeset.change(
+      kind: :internal,
+      stripe_customer_id: nil,
+      stripe_subscription_id: nil,
+      subscription_status: nil,
+      stripe_synced_at: nil
+    )
+    |> Repo.update!()
+  end
+
+  defp ensure_internal_customer! do
+    case Repo.get_by(Customer, owner_did: @internal_owner_did) do
+      %Customer{} = existing ->
+        existing
+
+      nil ->
+        %Customer{owner_did: @internal_owner_did, name: @internal_customer_name, kind: :internal}
+        |> Repo.insert!()
+    end
+  end
+
+  defp upsert_internal_site!(customer, audience, origins, now) do
+    case Repo.get_by(Site, audience: audience) do
+      %Site{customer_id: customer_id} = existing when customer_id == customer.id ->
+        existing
+        |> Ecto.Changeset.change(
+          origins: origins,
+          origin_proof: :verified,
+          origin_proof_checked_at: now,
+          origin_proof_verified_at: existing.origin_proof_verified_at || now,
+          origin_proof_failure: nil,
+          origin_proof_failed_origin: nil,
+          archived_at: nil
+        )
+        |> Repo.update!()
+
+      %Site{} = other ->
+        raise "audience #{audience} is already owned by customer #{other.customer_id}"
+
+      nil ->
+        %Site{
+          customer_id: customer.id,
+          name: "Regents #{audience}",
+          audience: audience,
+          environment: :production,
+          origins: origins,
+          origin_proof: :verified,
+          origin_proof_checked_at: now,
+          origin_proof_verified_at: now
+        }
+        |> Repo.insert!()
+    end
+  end
+
+  defp active_key_count(site_id) do
+    Repo.aggregate(
+      from(k in SiteCredential, where: k.site_id == ^site_id and is_nil(k.revoked_at)),
+      :count
+    )
+  end
 
   defp body(params, fields),
     do: only(params, fields, "the request body has fields this step does not take")
