@@ -5,9 +5,21 @@
 [![Phoenix 1.8](https://img.shields.io/badge/phoenix-1.8-lightgrey)](https://www.phoenixframework.org)
 [![PostgreSQL](https://img.shields.io/badge/postgres-required-lightgrey)](https://www.postgresql.org)
 
-`siwa-server` is the shared Sign-In With Agent service for the Regent apps, run by
-Regents Labs on Fly.io. It answers one kind of question — is this request really from this
-agent, for this audience, and has it been seen before — and nothing else.
+`siwa-server` is the Sign-In With Agent (SIWA) verification service run by Regents Labs on
+Fly.io (`https://siwa.regents.sh`). It verifies possession-based cryptographic agent identity at
+the HTTP request layer — proving which autonomous agent signed an exact host, method, path, and
+body, and that the signed request has not been replayed — without requiring websites to issue
+API keys or browser cookies to agents.
+
+> [!TIP]
+> **For Website, API & MCP Integrators:** You do **not** need to read the internal Regents
+> deployment notes below to adopt SIWA.
+> - **Overview, Quickstart & Pricing:** [regents.sh/siwa](https://regents.sh/siwa) · Console: [regents.sh/siwa/console](https://regents.sh/siwa/console)
+> - **Website Integration Guide:** [`priv/static/websites.md`](priv/static/websites.md) (live at [siwa.regents.sh/websites.md](https://siwa.regents.sh/websites.md))
+> - **Single-File Helpers (zero deps):** [`siwa-site.mjs`](priv/static/site/siwa-site.mjs) (+ [`siwa-site.d.mts`](priv/static/site/siwa-site.d.mts)) and [`siwa_site.py`](priv/static/site/siwa_site.py)
+> - **Post-Quantum Specification (SIWA v3 ML-DSA-65):** [`priv/static/pq.md`](priv/static/pq.md) (live at [siwa.regents.sh/pq.md](https://siwa.regents.sh/pq.md) · [regents.sh/siwa/pq](https://regents.sh/siwa/pq))
+> - **Security Model & Trust Boundaries:** [regents.sh/siwa/security](https://regents.sh/siwa/security)
+> - **Live Demo:** [demo.regents.sh](https://demo.regents.sh) ([Elixir example](examples/phoenix))
 
 > [!IMPORTANT]
 > This service holds signing keys: each hosted connection's key, encrypted, in the sign-in

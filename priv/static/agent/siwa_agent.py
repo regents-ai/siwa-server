@@ -1992,6 +1992,10 @@ Optional, once:
                                    accept the person who vouched for you with World ID
   pq-enroll [--force]              enroll a local ML-DSA-65 key for SIWA v3 hybrid
                                    post-quantum request signing
+  pq-status                        show your server-side SIWA v3 post-quantum status and policy
+  pq-rotate [--keep-previous]      rotate to a new ML-DSA-65 key (revokes previous unless kept)
+  pq-revoke --pq-key-id ID         revoke a non-last active ML-DSA-65 key
+  pq-upgrade                       monotonically upgrade your SIWA v3 policy to pq_only
 
 Settings:
   SIWA_AGENT_HOME                  where your key is kept (default ~/.siwa-agent)
@@ -2300,6 +2304,169 @@ def command_pq_enroll(config: dict, args: argparse.Namespace) -> None:
     print_response(enroll_status, enroll_body)
 
 
+def command_pq_status(config: dict, _args: argparse.Namespace) -> None:
+    key = require_key(config)
+    local_pq = load_pq_key(config, key)
+    query = urllib.parse.urlencode({"wallet_address": key["address"], "chain_id": chain_id(key)})
+    status, body = http_json("GET", f"{config['broker']}/api/shared/siwa/pq/status?{query}")
+    if status == 200 and isinstance(body, dict) and isinstance(body.get("data"), dict):
+        body = {
+            **body,
+            "localPqKeyId": local_pq["pq_key_id"] if local_pq else None,
+            "localPqPolicy": local_pq.get("policy") if local_pq else None,
+        }
+    print_response(status, body)
+
+
+def command_pq_rotate(config: dict, args: argparse.Namespace) -> None:
+    key = require_key(config)
+    current = load_pq_key(config, key)
+    if not current:
+        raise SiwaError(f"no local post-quantum key at {pq_key_path(config)}; run pq-enroll first")
+    current_seed = base64.b64decode(current["seed_b64"])
+    new_seed = secrets.token_bytes(32)
+    new_pub, _sk = mldsa65_keypair_from_seed(new_seed)
+    new_pub_b64 = base64.b64encode(new_pub).decode("ascii")
+    expected_new_id = pq_key_id_for(new_pub)
+    revoke_previous = not args.keep_previous
+    base = {"wallet_address": key["address"], "chain_id": chain_id(key)}
+    status, body = http_json(
+        "POST",
+        f"{config['broker']}/api/shared/siwa/pq/rotate-challenge",
+        json_body({
+            **base,
+            "current_pq_key_id": current["pq_key_id"],
+            "algorithm": PQ_ALGORITHM,
+            "new_public_key": new_pub_b64,
+            "revoke_previous": revoke_previous,
+        }),
+    )
+    if status != 200 or not isinstance(body, dict) or body.get("code") != "pq_rotate_challenge_issued":
+        print_response(status, body)
+        return
+    challenge = body["data"]
+    if challenge.get("newPqKeyId") != expected_new_id:
+        raise SiwaError("server returned a mismatched newPqKeyId for our ML-DSA-65 public key")
+    message = challenge["message"]
+    new_prefix = challenge.get("newPqSigningPrefix", "siwa-v3-rotate-new\n")
+    cur_prefix = challenge.get("currentPqSigningPrefix", "siwa-v3-rotate-current\n")
+    new_sig = mldsa65_sign(new_seed, (new_prefix + message).encode("utf-8"))
+    cur_sig = mldsa65_sign(current_seed, (cur_prefix + message).encode("utf-8"))
+    proof = {
+        **base,
+        "current_pq_key_id": current["pq_key_id"],
+        "new_pq_key_id": challenge["newPqKeyId"],
+        "revoke_previous": revoke_previous,
+        "nonce": challenge["nonce"],
+        "message": message,
+        "current_pq_signature": base64.b64encode(cur_sig).decode("ascii"),
+        "new_pq_signature": base64.b64encode(new_sig).decode("ascii"),
+    }
+    if challenge.get("eccRequired", True):
+        proof["ecc_signature"] = sign_text(key, message)
+    rot_status, rot_body = http_json(
+        "POST",
+        f"{config['broker']}/api/shared/siwa/pq/rotate",
+        json_body(proof),
+        {"x-agent-signer": signer_name(key)},
+    )
+    if rot_status == 200 and isinstance(rot_body, dict) and rot_body.get("code") == "pq_credential_rotated":
+        data = rot_body["data"]
+        save_json(pq_key_path(config), {
+            "subject": data["subject"],
+            "wallet_address": key["address"],
+            "chain_id": chain_id(key),
+            "algorithm": PQ_ALGORITHM,
+            "pq_key_id": data["newPqKeyId"],
+            "policy": data["policy"],
+            "seed_b64": base64.b64encode(new_seed).decode("ascii"),
+            "public_key_b64": new_pub_b64,
+            "enrolled_at": data["enrolledAt"],
+        })
+    print_response(rot_status, rot_body)
+
+
+def command_pq_revoke(config: dict, args: argparse.Namespace) -> None:
+    key = require_key(config)
+    authorizer = load_pq_key(config, key)
+    if not authorizer:
+        raise SiwaError(f"no local post-quantum key at {pq_key_path(config)}; run pq-enroll first")
+    auth_seed = base64.b64decode(authorizer["seed_b64"])
+    base = {"wallet_address": key["address"], "chain_id": chain_id(key)}
+    status, body = http_json(
+        "POST",
+        f"{config['broker']}/api/shared/siwa/pq/revoke-challenge",
+        json_body({
+            **base,
+            "revoke_pq_key_id": args.pq_key_id,
+            "authorizing_pq_key_id": authorizer["pq_key_id"],
+        }),
+    )
+    if status != 200 or not isinstance(body, dict) or body.get("code") != "pq_revoke_challenge_issued":
+        print_response(status, body)
+        return
+    challenge = body["data"]
+    message = challenge["message"]
+    prefix = challenge.get("pqSigningPrefix", "siwa-v3-revoke\n")
+    pq_sig = mldsa65_sign(auth_seed, (prefix + message).encode("utf-8"))
+    proof = {
+        **base,
+        "revoke_pq_key_id": args.pq_key_id,
+        "authorizing_pq_key_id": authorizer["pq_key_id"],
+        "nonce": challenge["nonce"],
+        "message": message,
+        "pq_signature": base64.b64encode(pq_sig).decode("ascii"),
+    }
+    if challenge.get("eccRequired", True):
+        proof["ecc_signature"] = sign_text(key, message)
+    rev_status, rev_body = http_json(
+        "POST",
+        f"{config['broker']}/api/shared/siwa/pq/revoke",
+        json_body(proof),
+        {"x-agent-signer": signer_name(key)},
+    )
+    print_response(rev_status, rev_body)
+
+
+def command_pq_upgrade(config: dict, _args: argparse.Namespace) -> None:
+    key = require_key(config)
+    current = load_pq_key(config, key)
+    if not current:
+        raise SiwaError(f"no local post-quantum key at {pq_key_path(config)}; run pq-enroll first")
+    seed = base64.b64decode(current["seed_b64"])
+    base = {"wallet_address": key["address"], "chain_id": chain_id(key)}
+    status, body = http_json(
+        "POST",
+        f"{config['broker']}/api/shared/siwa/pq/policy-challenge",
+        json_body({**base, "pq_key_id": current["pq_key_id"], "target_policy": "pq_only"}),
+    )
+    if status != 200 or not isinstance(body, dict) or body.get("code") != "pq_policy_challenge_issued":
+        print_response(status, body)
+        return
+    challenge = body["data"]
+    message = challenge["message"]
+    prefix = challenge.get("pqSigningPrefix", "siwa-v3-policy\n")
+    pq_sig = mldsa65_sign(seed, (prefix + message).encode("utf-8"))
+    proof = {
+        **base,
+        "pq_key_id": current["pq_key_id"],
+        "target_policy": "pq_only",
+        "nonce": challenge["nonce"],
+        "message": message,
+        "pq_signature": base64.b64encode(pq_sig).decode("ascii"),
+        "ecc_signature": sign_text(key, message),
+    }
+    up_status, up_body = http_json(
+        "POST",
+        f"{config['broker']}/api/shared/siwa/pq/policy",
+        json_body(proof),
+        {"x-agent-signer": signer_name(key)},
+    )
+    if up_status == 200 and isinstance(up_body, dict) and up_body.get("code") == "pq_policy_updated":
+        save_json(pq_key_path(config), {**current, "policy": "pq_only"})
+    print_response(up_status, up_body)
+
+
 class Parser(argparse.ArgumentParser):
     """Answers a wrong command line the way every other error is answered: JSON on stderr, exit 2."""
 
@@ -2371,6 +2538,20 @@ def main(argv: list[str]) -> None:
     pq_enroll = commands.add_parser("pq-enroll")
     pq_enroll.add_argument("--force", action="store_true")
     pq_enroll.set_defaults(run=command_pq_enroll)
+
+    pq_status = commands.add_parser("pq-status")
+    pq_status.set_defaults(run=command_pq_status)
+
+    pq_rotate = commands.add_parser("pq-rotate")
+    pq_rotate.add_argument("--keep-previous", action="store_true")
+    pq_rotate.set_defaults(run=command_pq_rotate)
+
+    pq_revoke = commands.add_parser("pq-revoke")
+    pq_revoke.add_argument("--pq-key-id", required=True)
+    pq_revoke.set_defaults(run=command_pq_revoke)
+
+    pq_upgrade = commands.add_parser("pq-upgrade")
+    pq_upgrade.set_defaults(run=command_pq_upgrade)
 
     for name, handler in (("request", command_request), ("headers", command_headers)):
         sub = commands.add_parser(name)

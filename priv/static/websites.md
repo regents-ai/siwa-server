@@ -134,6 +134,7 @@ Content-Type: application/json
     "x-timestamp": "...",
     "x-agent-wallet-address": "...",
     "x-agent-chain-id": "...",
+    "x-siwa-pq-key-id": "mldsa65:... (present when the agent enrolled SIWA v3 ML-DSA-65)",
     "content-digest": "sha-256=:...:"
   },
   "body_digest": "sha-256=:...:"
@@ -144,14 +145,35 @@ Content-Type: application/json
 | --- | --- |
 | `method` | The request's method. |
 | `path` | Its path, with the query string when it has one. |
-| `authority` | The host the agent sent it to, in lowercase, with the port only when it is not the usual one: `acme.example`, `localhost:4000`. Behind a proxy, use the public host, not the one your server sees. It must be one of the site's addresses. |
-| `headers` | The eight headers above, as the agent sent them. Leave out any it did not send, and send no others. |
+| `authority` | The host the agent sent it to, in lowercase, with the port only when it is not the usual one: `acme.example`, `localhost:4000`. Behind a proxy, use the public host, not the one your server sees. It must be one of the site's verified addresses. |
+| `headers` | The nine headers above, as the agent sent them (including `x-siwa-pq-key-id` whenever present for SIWA v3 ML-DSA-65 hybrid or PQ-only agents). Leave out any the agent did not send, and send no others. |
 | `body_digest` | Only when the request has a body: `sha-256=:` then the base64 SHA-256 of the exact bytes you received, then `:`. Work it out yourself; never copy the agent's `content-digest`. Never send the body. |
+| `lease` | Optional boolean (`true` on `GET`/`HEAD` reads only). Requests a short-lived read-only lease (`leaseExpiresAt` and verifier-signed `leaseToken`) so your server can amortize repeated read checks locally without downgrading PQ policy. Never set `lease: true` on state-changing writes. |
 
 A request with no body, or an empty one, has no `body_digest` and no `content-digest`.
 
 Refuse a request that carries no `x-siwa-signature` header yourself, with a `401`; there is
 nothing to check. The example's code for it is `signature_required`.
+
+### Production timeout, read leases & trust policies
+
+- **Timeout budget:** Both starter helpers default to a `10s` safety ceiling. For
+  latency-sensitive production APIs, pass `timeoutMs: 2000` (Node) or `timeout=2.0` (Python)
+  and fail closed (`503`) on timeout — never silently fall back to unauthenticated access.
+- **Read-only lease caching (`readOnly: true` / `read_only=True`):** Pass `readOnly: true`
+  on read-only `GET`/`HEAD` routes to let `siwa-site.mjs` / `siwa_site.py` cache verified
+  read leases locally for up to 10 minutes (bounded by receipt expiry and billing period end).
+  For SIWA v3 post-quantum agents, the helper requires matching `x-siwa-pq-key-id` and `sig2=`
+  headers before honoring a local lease so downgrades always reach `siwa-server` and fail closed.
+- **Per-origin zero-downtime proofs:** Adding a new origin to a live production site leaves
+  already-verified origins serving uninterrupted traffic while the new origin completes
+  `/.well-known/siwa-site.txt` verification.
+- **Per-site Trust Policies & Agent Denylist:** Configure `requirePqHybrid`, `requireAgentBook`,
+  `requireErc8004`, and per-site blocked agents (`subject` or World AgentBook `humanId`) in the
+  [SIWA Console](https://regents.sh/siwa/console). Refusals (`403 agent_blocked` or
+  `403 site_policy_*`) happen before billing counts and are forwarded to the agent as `403`.
+- **Deep dives:** Read the canonical [SIWA v3 Post-Quantum Specification](https://siwa.regents.sh/pq.md)
+  and the [Security Model & Trust Boundaries](https://regents.sh/siwa/security).
 
 ## Answer
 
@@ -162,9 +184,12 @@ A `200` means the agent signed this exact request for your site. Its `data` hold
 | `subject` | The caller ID: `eip155:<chain id>:<address>`, in lowercase. Store this. |
 | `walletAddress` | The agent's address, in lowercase. |
 | `chainId` | The chain the agent signed in on: `8453` for Base, `1` for Ethereum. |
-| `verificationMethod` | `eoa_recovery` for an ordinary key; `erc1271` or `erc6492` for a smart wallet. |
+| `verificationMethod` | `eoa_recovery` for an ordinary key; `erc1271` or `erc6492` for a smart wallet; `mldsa65` for PQ-only. |
+| `effectivePolicy` | Monotonic signature policy enforced for this agent: `ecc_only`, `hybrid_both`, or `pq_only`. |
+| `pqKeyId` | Present for SIWA v3 agents: the enrolled FIPS 204 `ML-DSA-65` key identifier (`mldsa65:<sha256>`). |
+| `leaseExpiresAt` / `leaseToken` | Present when `"lease": true` was requested on a read: expiry timestamp and compact Ed25519 JWS (`siwa-read-lease+jws`, verifiable against `/.well-known/jwks.json`). |
 | `agentRegistration` | The agent's listing in the public ERC-8004 agent registry on Base, or `null`. It has `agentId` (the registry and the agent's number in it), `tokenId` (the number alone), `registryUrl` (a page you can link to) and `profileUrl` (the listing's own profile, or `null`). |
-| `agentBook` | The person who vouched for the agent with World ID, or `null`. `humanId` is that person's anonymous number; `agentCount` is how many agents have accepted the same person. |
+| `agentBook` | Optional evidence that multiple agent keys accepted the same World ID human identifier, or `null`. `humanId` is that anonymous identifier; `agentCount` is how many agents accepted it. It does not prove human approval of a specific request. |
 | `usage` | Production sites only. `newThisPeriod` is `true` on the agent's first check this billing period, the one that counts toward your bill, and `false` every time after. `activeThisPeriod` is always `true`: an agent you checked is active this period. |
 
 Other fields describe the signature and can be ignored.

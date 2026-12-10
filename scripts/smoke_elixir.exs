@@ -526,4 +526,276 @@ converted = Customers.convert_customer_to_internal!(paid_cust.id)
 assert.(converted.kind == :internal and is_nil(converted.stripe_customer_id), "Customer must convert cleanly to :internal")
 {:ok, _int_period} = Billing.period_to_count(converted)
 
-IO.puts("  OK: smoke_elixir.exs passed all 9 sections")
+IO.puts("  -> 10. Price v1/v2 reconciliation, Config.Stripe redaction & Readiness RPC decoupling")
+alias SiwaServer.Billing.Price
+assert.(Decimal.equal?(Price.fee_cents(500, "v2"), Decimal.new("0.0")), "v2 500 agents must be 0.0 cents")
+assert.(Decimal.equal?(Price.fee_cents(600, "v2"), Decimal.new("490.0")), "v2 600 agents must be 490.0 cents")
+assert.(Decimal.equal?(Price.fee_cents(10, "v1"), Decimal.new("9999.0")), "v1 10 agents must be 9999.0 cents")
+assert.(Price.included_agents("v1") == 0 and Price.included_agents("v2") == 500, "included_agents must dispatch on version")
+
+orig_stripe = Application.fetch_env!(:siwa_server, :stripe)
+Application.put_env(:siwa_server, :stripe,
+  secret_key: "sk_test_supersecret_never_print",
+  webhook_secret: "whsec_supersecret_never_print",
+  price_id: "price_test_1",
+  accepted_price_ids: ["price_test_1"],
+  meter_event_name: "siwa_active_agents",
+  portal_origins: ["https://regents.sh"]
+)
+try do
+  {:ok, stripe_cfg} = Config.stripe()
+  inspected = inspect(stripe_cfg)
+  assert.(not String.contains?(inspected, "sk_test_supersecret"), "Config.Stripe inspect must redact secret_key")
+  assert.(not String.contains?(inspected, "whsec_supersecret"), "Config.Stripe inspect must redact webhook_secret")
+  assert.(stripe_cfg.price_id == "price_test_1", "Config.Stripe struct fields must still be readable")
+after
+  Application.put_env(:siwa_server, :stripe, orig_stripe)
+end
+
+IO.puts("  -> 11. Zero-downtime per-origin proofs, site policies, agent denylist & request inspector")
+did_pol = "did:privy:smoke-policy-owner"
+{:ok, _pol_cust} = Customers.create_customer(did_pol, %{"name" => "Policy Corp"})
+{:ok, pol_site} =
+  Customers.create_site(did_pol, %{
+    "name" => "Live API",
+    "audience" => "policy-live",
+    "environment" => "production",
+    "origins" => ["https://api1.policy.example"]
+  })
+
+# Mark origin 1 verified directly (simulating passing /.well-known/siwa-site.txt check)
+now_sec = DateTime.utc_now(:second)
+pol_site =
+  pol_site
+  |> Ecto.Changeset.change(
+    origin_proof: :verified,
+    verified_origins: ["https://api1.policy.example"],
+    origin_proof_verified_at: now_sec
+  )
+  |> Repo.update!()
+
+# Adding a second unverified origin MUST keep origin 1 verified & usable!
+{:ok, pol_site2} =
+  Customers.update_site(did_pol, pol_site.id, %{
+    "origins" => ["https://api1.policy.example", "https://api2.policy.example"]
+  })
+
+assert.(SiwaServer.Audiences.usable?(pol_site2), "Production site must stay usable when origin 1 is already verified")
+assert.(SiwaServer.Customers.Site.active_origins(pol_site2) == ["https://api1.policy.example"], "Only verified origins may serve traffic")
+assert.(SiwaServer.Customers.Site.pending_origins(pol_site2) == ["https://api2.policy.example"], "New origin must be pending")
+
+# Removing the pending origin restores origin_proof to :verified without re-proving!
+{:ok, pol_site3} =
+  Customers.update_site(did_pol, pol_site2.id, %{
+    "origins" => ["https://api1.policy.example"]
+  })
+
+assert.(pol_site3.origin_proof == :verified, "Removing pending origin must keep site :verified")
+
+# Sandbox site for testing policies, denylist, and Live Request Inspector
+{:ok, sb_site} =
+  Customers.create_site(did_pol, %{
+    "name" => "Sandbox Policy",
+    "audience" => "policy-sb",
+    "environment" => "sandbox",
+    "origins" => ["http://localhost:4123"]
+  })
+
+{:ok, {sb_key, _sb_cred}} = Customers.create_key(did_pol, sb_site.id)
+
+{:ok, sb_nonce} = Wallet.issue_nonce(%{"wallet_address" => v2_addr, "chain_id" => 8453, "audience" => "policy-sb"})
+{:ok, sb_sig} = Siwa.LocalSigner.sign_message(v2_signer, sb_nonce["data"]["message"])
+{:ok, sb_verified} =
+  Wallet.verify(%{
+    "wallet_address" => v2_addr,
+    "chain_id" => 8453,
+    "audience" => "policy-sb",
+    "nonce" => sb_nonce["data"]["nonce"],
+    "message" => sb_nonce["data"]["message"],
+    "signature" => sb_sig
+  })
+sb_receipt = sb_verified["data"]["receipt"]
+sb_session = %{receipt: sb_receipt, key_id: v2_addr, wallet_address: v2_addr, chain_id: 8453}
+sb_subject = "eip155:8453:#{v2_addr}"
+
+# Enable requirePqHybrid policy -> classical v2 request must be refused 403 site_policy_pq_required
+{:ok, _} = Customers.update_site(did_pol, sb_site.id, %{"policies" => %{"requirePqHybrid" => true}})
+{:ok, pol_req1} = Siwa.RequestAuth.sign_request(%{method: "GET", path: "/secret?token=abc", authority: "localhost:4123", headers: %{}}, sb_session, v2_signer)
+{:error, {403, "site_policy_pq_required", _}} =
+  HttpVerifier.verify_for_key(
+    %{"method" => "GET", "path" => "/secret?token=abc", "authority" => "localhost:4123", "headers" => pol_req1.headers},
+    sb_key,
+    "policy-sb"
+  )
+
+# Turn off policy, block agent -> must be refused 403 agent_blocked
+{:ok, _} = Customers.update_site(did_pol, sb_site.id, %{"policies" => %{"requirePqHybrid" => false}})
+{:ok, blk} = Customers.block_agent(did_pol, sb_site.id, %{"kind" => "subject", "value" => sb_subject, "reason" => "abuse test"})
+{:ok, pol_req2} = Siwa.RequestAuth.sign_request(%{method: "GET", path: "/items?secret=1", authority: "localhost:4123", headers: %{}}, sb_session, v2_signer)
+{:error, {403, "agent_blocked", _}} =
+  HttpVerifier.verify_for_key(
+    %{"method" => "GET", "path" => "/items?secret=1", "authority" => "localhost:4123", "headers" => pol_req2.headers},
+    sb_key,
+    "policy-sb"
+  )
+
+# Unblock agent -> succeeds AND returns verifier-signed read lease when SIWA_CARD_KEYS set
+{:ok, _} = Customers.unblock_agent(did_pol, sb_site.id, blk.id)
+orig_siwa_lease = Application.fetch_env!(:siwa_server, :siwa)
+card_seed = :crypto.strong_rand_bytes(32)
+Application.put_env(:siwa_server, :siwa, Keyword.put(orig_siwa_lease, :card_keys, [card_seed]))
+try do
+  {:ok, pol_req3} = Siwa.RequestAuth.sign_request(%{method: "GET", path: "/items?foo=bar", authority: "localhost:4123", headers: %{}}, sb_session, v2_signer)
+  {:ok, %{"code" => "http_envelope_valid", "data" => lease_data}} =
+    HttpVerifier.verify_for_key(
+      %{"method" => "GET", "path" => "/items?foo=bar", "authority" => "localhost:4123", "headers" => pol_req3.headers, "lease" => true},
+      sb_key,
+      "policy-sb"
+    )
+  assert.(is_binary(lease_data["leaseExpiresAt"]), "Expected leaseExpiresAt on GET with lease: true")
+  assert.(is_binary(lease_data["leaseToken"]) and length(String.split(lease_data["leaseToken"], ".")) == 3, "Expected compact Ed25519 JWS leaseToken")
+after
+  Application.put_env(:siwa_server, :siwa, orig_siwa_lease)
+end
+
+# Check Live Request Inspector recorded all 3 events with query strings stripped!
+{:ok, sb_events} = Customers.list_site_events(did_pol, sb_site.id, %{"limit" => "10"})
+assert.(length(sb_events) == 3, "Expected 3 recorded inspector events, got #{length(sb_events)}")
+assert.(Enum.all?(sb_events, &(not String.contains?(&1.path, "?"))), "Inspector must strip query strings from paths")
+assert.(hd(sb_events).outcome == :verified, "Most recent event must be :verified")
+
+IO.puts("  -> 12. SIWA v3 PQ Lifecycle: status, rotate, revoke, last-key guard & monotonic upgrade")
+alias SiwaServer.PostQuantum.Lifecycle
+pq_priv = :crypto.strong_rand_bytes(32)
+{:ok, <<4, pq_xy::binary-size(64)>>} = ExSecp256k1.create_public_key(pq_priv)
+<<_::binary-size(12), pq_addr_bytes::binary-size(20)>> = ExKeccak.hash_256(pq_xy)
+pq_addr = "0x" <> Base.encode16(pq_addr_bytes, case: :lower)
+
+pq_signer =
+  Siwa.LocalSigner.from_private_key(
+    "0x" <> Base.encode16(pq_priv, case: :lower),
+    "0x04" <> Base.encode16(pq_xy, case: :lower),
+    address: pq_addr
+  )
+
+{:ok, %{"data" => st0}} = Lifecycle.status(%{"wallet_address" => pq_addr, "chain_id" => "8453"})
+assert.(st0["effectivePolicy"] == "ecc_only" and st0["activeCredentials"] == [], "Unenrolled agent must be ecc_only")
+
+# Enroll key 1
+{k1_pub, k1_priv} = :crypto.generate_key(:mldsa65, [])
+{:ok, %{"data" => en_ch}} =
+  Credentials.issue_enrollment_challenge(%{
+    "wallet_address" => pq_addr,
+    "chain_id" => 8453,
+    "algorithm" => "mldsa65",
+    "public_key" => Base.encode64(k1_pub)
+  })
+{:ok, en_ecc} = Siwa.LocalSigner.sign_message(pq_signer, en_ch["message"])
+en_pq = :crypto.sign(:mldsa65, :none, en_ch["pqSigningPrefix"] <> en_ch["message"], k1_priv)
+{:ok, %{"code" => "pq_credential_enrolled", "data" => en_data}} =
+  Credentials.enroll(%{
+    "wallet_address" => pq_addr,
+    "chain_id" => 8453,
+    "pq_key_id" => en_ch["pqKeyId"],
+    "nonce" => en_ch["nonce"],
+    "message" => en_ch["message"],
+    "ecc_signature" => en_ecc,
+    "pq_signature" => Base.encode64(en_pq)
+  })
+k1_id = en_data["pqKeyId"]
+
+# Refusing to revoke the ONLY active PQ key prevents downgrade-by-revocation!
+{:error, {409, "pq_last_credential_cannot_revoke", _}} =
+  Lifecycle.issue_revoke_challenge(%{
+    "wallet_address" => pq_addr,
+    "chain_id" => 8453,
+    "revoke_pq_key_id" => k1_id,
+    "authorizing_pq_key_id" => k1_id
+  })
+
+# Rotate with overlap (revoke_previous: false) to key 2
+{k2_pub, k2_priv} = :crypto.generate_key(:mldsa65, [])
+{:ok, %{"data" => rot_ch}} =
+  Lifecycle.issue_rotate_challenge(%{
+    "wallet_address" => pq_addr,
+    "chain_id" => 8453,
+    "current_pq_key_id" => k1_id,
+    "algorithm" => "mldsa65",
+    "new_public_key" => Base.encode64(k2_pub),
+    "revoke_previous" => false
+  })
+{:ok, rot_ecc} = Siwa.LocalSigner.sign_message(pq_signer, rot_ch["message"])
+rot_cur = :crypto.sign(:mldsa65, :none, rot_ch["currentPqSigningPrefix"] <> rot_ch["message"], k1_priv)
+rot_new = :crypto.sign(:mldsa65, :none, rot_ch["newPqSigningPrefix"] <> rot_ch["message"], k2_priv)
+{:ok, %{"code" => "pq_credential_rotated", "data" => rot_data}} =
+  Lifecycle.rotate(%{
+    "wallet_address" => pq_addr,
+    "chain_id" => 8453,
+    "current_pq_key_id" => k1_id,
+    "new_pq_key_id" => rot_ch["newPqKeyId"],
+    "revoke_previous" => false,
+    "nonce" => rot_ch["nonce"],
+    "message" => rot_ch["message"],
+    "current_pq_signature" => Base.encode64(rot_cur),
+    "new_pq_signature" => Base.encode64(rot_new),
+    "ecc_signature" => rot_ecc
+  })
+k2_id = rot_data["newPqKeyId"]
+assert.(rot_data["previousRevoked"] == false, "Overlap rotation must leave previous key active")
+
+# Now revoke key 1 using surviving key 2!
+{:ok, %{"data" => rev_ch}} =
+  Lifecycle.issue_revoke_challenge(%{
+    "wallet_address" => pq_addr,
+    "chain_id" => 8453,
+    "revoke_pq_key_id" => k1_id,
+    "authorizing_pq_key_id" => k2_id
+  })
+{:ok, rev_ecc} = Siwa.LocalSigner.sign_message(pq_signer, rev_ch["message"])
+rev_pq = :crypto.sign(:mldsa65, :none, rev_ch["pqSigningPrefix"] <> rev_ch["message"], k2_priv)
+{:ok, %{"code" => "pq_credential_revoked"}} =
+  Lifecycle.revoke(%{
+    "wallet_address" => pq_addr,
+    "chain_id" => 8453,
+    "revoke_pq_key_id" => k1_id,
+    "authorizing_pq_key_id" => k2_id,
+    "nonce" => rev_ch["nonce"],
+    "message" => rev_ch["message"],
+    "pq_signature" => Base.encode64(rev_pq),
+    "ecc_signature" => rev_ecc
+  })
+
+# Monotonically upgrade key 2 to pq_only, then verify downgrade attempt is refused!
+{:ok, %{"data" => pol_ch}} =
+  Lifecycle.issue_policy_challenge(%{
+    "wallet_address" => pq_addr,
+    "chain_id" => 8453,
+    "pq_key_id" => k2_id,
+    "target_policy" => "pq_only"
+  })
+{:ok, pol_ecc} = Siwa.LocalSigner.sign_message(pq_signer, pol_ch["message"])
+pol_pq = :crypto.sign(:mldsa65, :none, pol_ch["pqSigningPrefix"] <> pol_ch["message"], k2_priv)
+{:ok, %{"code" => "pq_policy_updated", "data" => %{"policy" => "pq_only"}}} =
+  Lifecycle.upgrade_policy(%{
+    "wallet_address" => pq_addr,
+    "chain_id" => 8453,
+    "pq_key_id" => k2_id,
+    "target_policy" => "pq_only",
+    "nonce" => pol_ch["nonce"],
+    "message" => pol_ch["message"],
+    "pq_signature" => Base.encode64(pol_pq),
+    "ecc_signature" => pol_ecc
+  })
+
+{:error, {409, "algorithm_downgrade_refused", _}} =
+  Lifecycle.issue_policy_challenge(%{
+    "wallet_address" => pq_addr,
+    "chain_id" => 8453,
+    "pq_key_id" => k2_id,
+    "target_policy" => "hybrid_both"
+  })
+
+{:ok, %{"data" => st_final}} = Lifecycle.status(%{"wallet_address" => pq_addr, "chain_id" => "8453"})
+assert.(st_final["effectivePolicy"] == "pq_only" and length(st_final["activeCredentials"]) == 1 and st_final["revokedCount"] == 1, "Final PQ status must reflect pq_only, 1 active, 1 revoked")
+
+IO.puts("  OK: smoke_elixir.exs passed all 12 sections")

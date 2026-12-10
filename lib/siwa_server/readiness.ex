@@ -69,14 +69,17 @@ defmodule SiwaServer.Readiness do
       end)
       |> Map.new()
 
-    results = %{
+    critical_results = %{
       database: database_check(),
       endpoint_secret: endpoint_secret_check(),
       receipt_secret: receipt_secret_check(),
       # config/runtime.exs refuses to start with a TTL or tolerance that is not a positive integer.
       siwa_ttls: :ok,
       keystore_password: keystore_password_check(),
-      hosted_keys: hosted_keys_check(),
+      hosted_keys: hosted_keys_check()
+    }
+
+    advisory_results = %{
       base_rpc_url: rpc_url_check("BASE_RPC_URL", base),
       base_rpc_chain_id: Map.fetch!(rpc_results, :base_rpc_chain_id),
       ethereum_rpc_url: rpc_url_check("ETHEREUM_RPC_URL", ethereum),
@@ -85,10 +88,20 @@ defmodule SiwaServer.Readiness do
       world_rpc_chain_id: Map.fetch!(rpc_results, :world_rpc_chain_id)
     }
 
+    results = Map.merge(critical_results, advisory_results)
     checks = Map.new(results, fn {name, result} -> {name, result == :ok} end)
-    failures = for {name, {:error, reason}} <- results, into: %{}, do: {name, reason}
+    failures = for {name, {:error, reason}} <- critical_results, into: %{}, do: {name, reason}
 
-    %{ready: failures == %{}, checks: checks, failures: failures}
+    degraded_failures =
+      for {name, {:error, reason}} <- advisory_results, into: %{}, do: {name, reason}
+
+    %{
+      ready: failures == %{},
+      degraded: degraded_failures != %{},
+      checks: checks,
+      failures: failures,
+      degraded_failures: degraded_failures
+    }
   end
 
   @impl true
@@ -108,6 +121,7 @@ defmodule SiwaServer.Readiness do
       |> case do
         {:ok, readiness} ->
           log_failures(readiness.failures)
+          log_degraded(readiness.degraded_failures)
           {:reply, {:ok, readiness}, {System.monotonic_time(:millisecond), readiness}}
 
         {:exit, reason} ->
@@ -116,6 +130,7 @@ defmodule SiwaServer.Readiness do
     end
   end
 
+  defp fresh?({checked_at, %{ready: true, degraded: false}}, now), do: now - checked_at < @keep_ms
   defp fresh?({checked_at, %{ready: true}}, now), do: now - checked_at < @keep_ms
   defp fresh?({checked_at, %{ready: false}}, now), do: now - checked_at < @keep_failure_ms
   defp fresh?(_kept, _now), do: false
@@ -222,6 +237,18 @@ defmodule SiwaServer.Readiness do
   defp log_failures(failures) do
     for {check, reason} <- failures do
       Logger.warning("readiness check failed check=#{check} reason=#{reason}")
+    end
+  end
+
+  defp log_degraded(degraded_failures) do
+    for {check, reason} <- degraded_failures do
+      Logger.warning("readiness optional rpc check degraded check=#{check} reason=#{reason}")
+
+      :telemetry.execute(
+        [:siwa_server, :readiness, :degraded],
+        %{count: 1},
+        %{check: Atom.to_string(check)}
+      )
     end
   end
 end

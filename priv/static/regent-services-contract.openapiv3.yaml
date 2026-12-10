@@ -1086,6 +1086,43 @@ paths:
                 $ref: "#/components/schemas/ErrorEnvelope"
         "429":
           $ref: "#/components/responses/RateLimitError"
+  /api/shared/siwa/pq/status:
+    get:
+      operationId: getPqStatus
+      tags: [auth]
+      description: Read an agent subject's SIWA v3 post-quantum enrollment status, active ML-DSA-65 key IDs, and monotonic policy.
+      parameters:
+        - in: query
+          name: wallet_address
+          required: true
+          schema:
+            type: string
+        - in: query
+          name: chain_id
+          required: true
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: Current PQ enrollment status (pq_status)
+          content:
+            application/json:
+              schema:
+                type: object
+        "400":
+          description: Invalid query parameters
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "429":
+          $ref: "#/components/responses/RateLimitError"
+        "503":
+          description: Service temporarily unavailable
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
   /api/shared/siwa/pq/enroll-challenge:
     post:
       operationId: issuePqEnrollChallenge
@@ -1212,6 +1249,342 @@ paths:
                 $ref: "#/components/schemas/ErrorEnvelope"
         "503":
           description: Runtime lacks native ML-DSA-65 support
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+  /api/shared/siwa/pq/rotate-challenge:
+    post:
+      operationId: issuePqRotateChallenge
+      tags: [auth]
+      description: Issue a single-use 5-minute challenge to rotate an enrolled ML-DSA-65 credential to a new keypair.
+      responses:
+        "200":
+          description: Rotation challenge issued (pq_rotate_challenge_issued)
+          content:
+            application/json:
+              schema:
+                type: object
+        "400":
+          description: Invalid request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "404":
+          description: Agent not enrolled or current PQ key not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "409":
+          description: Candidate PQ key already enrolled
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "413":
+          description: Request body too large
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "415":
+          description: Unsupported content type
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "429":
+          $ref: "#/components/responses/RateLimitError"
+        "503":
+          description: Service or ML-DSA-65 runtime unavailable
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+  /api/shared/siwa/pq/rotate:
+    post:
+      operationId: rotatePqCredential
+      tags: [auth]
+      description: Complete zero-downtime ML-DSA-65 credential rotation with dual PQ signatures (and classical wallet signature in hybrid_both).
+      responses:
+        "200":
+          description: Credential rotated (pq_credential_rotated)
+          content:
+            application/json:
+              schema:
+                type: object
+        "400":
+          description: Invalid request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "401":
+          description: Invalid or expired signature/challenge
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "404":
+          description: Challenge or active PQ key not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "409":
+          description: Candidate PQ key already enrolled
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "413":
+          description: Request body too large
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "415":
+          description: Unsupported content type
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "429":
+          $ref: "#/components/responses/RateLimitError"
+        "502":
+          description: Smart wallet verification lookup failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "503":
+          description: Service or ML-DSA-65 runtime unavailable
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+  /api/shared/siwa/pq/revoke-challenge:
+    post:
+      operationId: issuePqRevokeChallenge
+      tags: [auth]
+      description: Issue a single-use revocation challenge authorizing removal of a non-last active ML-DSA-65 credential.
+      responses:
+        "200":
+          description: Revocation challenge issued (pq_revoke_challenge_issued)
+          content:
+            application/json:
+              schema:
+                type: object
+        "400":
+          description: Invalid request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "404":
+          description: Active PQ credential not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "409":
+          description: Cannot revoke last active PQ credential
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "413":
+          description: Request body too large
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "415":
+          description: Unsupported content type
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "429":
+          $ref: "#/components/responses/RateLimitError"
+        "503":
+          description: Service or ML-DSA-65 runtime unavailable
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+  /api/shared/siwa/pq/revoke:
+    post:
+      operationId: revokePqCredential
+      tags: [auth]
+      description: Revoke a non-last active ML-DSA-65 credential authorized by a surviving active PQ key.
+      responses:
+        "200":
+          description: Credential revoked (pq_credential_revoked)
+          content:
+            application/json:
+              schema:
+                type: object
+        "400":
+          description: Invalid request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "401":
+          description: Invalid or expired signature/challenge
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "404":
+          description: Challenge or active PQ key not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "409":
+          description: Cannot revoke last active PQ credential
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "413":
+          description: Request body too large
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "415":
+          description: Unsupported content type
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "429":
+          $ref: "#/components/responses/RateLimitError"
+        "502":
+          description: Smart wallet verification lookup failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "503":
+          description: Service or ML-DSA-65 runtime unavailable
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+  /api/shared/siwa/pq/policy-challenge:
+    post:
+      operationId: issuePqPolicyChallenge
+      tags: [auth]
+      description: Issue a single-use challenge to monotonically upgrade an enrolled agent's policy from hybrid_both to pq_only.
+      responses:
+        "200":
+          description: Policy upgrade challenge issued (pq_policy_challenge_issued)
+          content:
+            application/json:
+              schema:
+                type: object
+        "400":
+          description: Invalid request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "404":
+          description: Active PQ credential not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "409":
+          description: Policy already set or downgrade refused
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "413":
+          description: Request body too large
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "415":
+          description: Unsupported content type
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "429":
+          $ref: "#/components/responses/RateLimitError"
+        "503":
+          description: Service or ML-DSA-65 runtime unavailable
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+  /api/shared/siwa/pq/policy:
+    post:
+      operationId: upgradePqPolicy
+      tags: [auth]
+      description: Monotonically upgrade all active PQ credentials for an agent subject to pq_only.
+      responses:
+        "200":
+          description: Policy updated (pq_policy_updated)
+          content:
+            application/json:
+              schema:
+                type: object
+        "400":
+          description: Invalid request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "401":
+          description: Invalid or expired signature/challenge
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "404":
+          description: Challenge or active PQ credential not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "409":
+          description: Policy already set or downgrade refused
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "413":
+          description: Request body too large
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "415":
+          description: Unsupported content type
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "429":
+          $ref: "#/components/responses/RateLimitError"
+        "502":
+          description: Smart wallet verification lookup failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "503":
+          description: Service or ML-DSA-65 runtime unavailable
           content:
             application/json:
               schema:
@@ -1719,6 +2092,139 @@ paths:
           $ref: "#/components/responses/ControlTokenInvalid"
         "404":
           $ref: "#/components/responses/ControlNotFound"
+        "503":
+          $ref: "#/components/responses/ControlNotConfigured"
+  /api/control/v1/sites/{id}/blocked-agents:
+    parameters:
+      - $ref: "#/components/parameters/SiteId"
+    get:
+      operationId: listControlSiteBlockedAgents
+      summary: List blocked agents and World AgentBook humanIds on a site
+      tags: [control]
+      security:
+        - ControlToken: []
+      responses:
+        "200":
+          description: Blocked agents (site_blocked_agents)
+          content:
+            application/json:
+              schema:
+                type: object
+        "401":
+          $ref: "#/components/responses/ControlTokenInvalid"
+        "404":
+          $ref: "#/components/responses/ControlNotFound"
+        "503":
+          $ref: "#/components/responses/ControlNotConfigured"
+    post:
+      operationId: blockControlSiteAgent
+      summary: Block an agent subject or AgentBook humanId on a site
+      tags: [control]
+      security:
+        - ControlToken: []
+      responses:
+        "201":
+          description: Blocked entry created (site_agent_blocked)
+          content:
+            application/json:
+              schema:
+                type: object
+        "400":
+          description: Invalid request body
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "401":
+          $ref: "#/components/responses/ControlTokenInvalid"
+        "404":
+          $ref: "#/components/responses/ControlNotFound"
+        "409":
+          description: Site block limit reached
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "413":
+          description: Request body too large
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "415":
+          description: Unsupported content type
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "422":
+          description: Validation failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "503":
+          $ref: "#/components/responses/ControlNotConfigured"
+  /api/control/v1/sites/{id}/blocked-agents/{block_id}:
+    parameters:
+      - $ref: "#/components/parameters/SiteId"
+      - in: path
+        name: block_id
+        required: true
+        schema:
+          type: string
+          format: uuid
+    delete:
+      operationId: unblockControlSiteAgent
+      summary: Remove a blocked agent entry from a site
+      tags: [control]
+      security:
+        - ControlToken: []
+      responses:
+        "200":
+          description: Unblocked (site_agent_unblocked)
+          content:
+            application/json:
+              schema:
+                type: object
+        "401":
+          $ref: "#/components/responses/ControlTokenInvalid"
+        "404":
+          $ref: "#/components/responses/ControlNotFound"
+        "503":
+          $ref: "#/components/responses/ControlNotConfigured"
+  /api/control/v1/sites/{id}/events:
+    parameters:
+      - $ref: "#/components/parameters/SiteId"
+    get:
+      operationId: listControlSiteEvents
+      summary: List recent verification events for a site (Live Request Inspector)
+      tags: [control]
+      security:
+        - ControlToken: []
+      responses:
+        "200":
+          description: Recent verification events (site_events)
+          content:
+            application/json:
+              schema:
+                type: object
+        "400":
+          description: Unexpected query parameters
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "401":
+          $ref: "#/components/responses/ControlTokenInvalid"
+        "404":
+          $ref: "#/components/responses/ControlNotFound"
+        "422":
+          description: Invalid limit parameter
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
         "503":
           $ref: "#/components/responses/ControlNotConfigured"
   /api/control/v1/billing/checkout:

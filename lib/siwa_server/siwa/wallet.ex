@@ -8,7 +8,7 @@ defmodule SiwaServer.Siwa.Wallet do
   @verify_fields @nonce_fields ++ [:nonce, :message, :signature]
 
   def issue_nonce(params) do
-    with {:ok, request, origin} <- request(params, @nonce_fields),
+    with {:ok, request, [origin | _more]} <- request(params, @nonce_fields),
          {:ok, _secret} <- Config.receipt_secret() do
       challenge =
         Challenge.issue(
@@ -40,10 +40,10 @@ defmodule SiwaServer.Siwa.Wallet do
   end
 
   def verify(params) do
-    with {:ok, request, origin} <- request(params, @verify_fields),
+    with {:ok, request, origins} <- request(params, @verify_fields),
          {:ok, secret} <- Config.receipt_secret(),
          {:ok, challenge} <- Challenge.fetch(scope(request), request.nonce),
-         :ok <- current(challenge, request.message, origin),
+         :ok <- current(challenge, request.message, origins),
          {:ok, verification_method} <-
            Challenge.signed(challenge, request.message, request.signature),
          :ok <- Challenge.consume(challenge),
@@ -88,8 +88,8 @@ defmodule SiwaServer.Siwa.Wallet do
 
   defp request(params, fields) do
     with {:ok, request} <- Challenge.cast(params, fields),
-         [origin | _more] <- Audiences.origins(request.audience) do
-      {:ok, request, origin}
+         [_origin | _more] = origins <- Audiences.origins(request.audience) do
+      {:ok, request, origins}
     else
       :error ->
         {:error, {400, "invalid_request", "request body does not match the wallet contract"}}
@@ -101,15 +101,15 @@ defmodule SiwaServer.Siwa.Wallet do
     end
   end
 
-  # The challenge names the audience's first origin when it was issued; one
-  # that has changed since, or a message that is not the challenge, is refused.
-  defp current(challenge, message, origin) do
+  # The challenge names one of the audience's currently active origins; reordering
+  # origins keeps in-flight nonces valid, while removing an origin still refuses it.
+  defp current(challenge, message, origins) do
     cond do
       DateTime.compare(challenge.expiration_time, DateTime.utc_now()) != :gt ->
         {:error, {401, "nonce_expired", "wallet challenge expired"}}
 
       message != challenge.canonical_message or
-          message(origin, challenge) != challenge.canonical_message ->
+          not Enum.any?(origins, &(message(&1, challenge) == challenge.canonical_message)) ->
         {:error, {401, "message_invalid", "sign the exact current server-issued challenge"}}
 
       true ->

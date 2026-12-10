@@ -10,6 +10,7 @@ Guide: https://siwa.regents.sh/websites.md
 """
 
 import base64
+import collections
 import contextlib
 import hashlib
 import http.client
@@ -18,11 +19,17 @@ import logging
 import os
 import sys
 import threading
+import time
 import urllib.error
 import urllib.request
+from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 SERVICE = os.environ.get("SIWA_BROKER", "https://siwa.regents.sh")
+DEFAULT_TIMEOUT_SECONDS = 10.0
+MAX_LEASE_CACHE = 2000
+MAX_LOCAL_REPLAYS = 10000
+CLOCK_TOLERANCE_SECONDS = 120.0
 
 # The headers an agent signs. Only these go to SIWA; the body never does.
 SIGNED_HEADERS = (
@@ -39,6 +46,122 @@ SIGNED_HEADERS = (
 
 log = logging.getLogger("siwa")
 
+_lease_lock = threading.Lock()
+_lease_cache: "collections.OrderedDict[str, tuple[dict, float]]" = collections.OrderedDict()
+_local_replays: "collections.OrderedDict[str, float]" = collections.OrderedDict()
+
+
+def clear_lease_cache():
+    """Clears cached read-only leases and local replay entries."""
+    with _lease_lock:
+        _lease_cache.clear()
+        _local_replays.clear()
+
+
+def _sha256_hex(value: str) -> str:
+    return hashlib.sha256(value.encode("utf-8")).hexdigest()
+
+
+def _parse_iso_unix(raw: str) -> float | None:
+    if not isinstance(raw, str) or not raw:
+        return None
+    try:
+        dt = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.timestamp()
+    except ValueError:
+        return None
+
+
+def _parse_timestamp_unix(raw: str | None) -> float | None:
+    if not raw:
+        return None
+    if raw.isdigit():
+        val = float(raw)
+        return val / 1000.0 if val > 1e12 else val
+    return _parse_iso_unix(raw)
+
+
+def _try_read_lease(key: str | None, authority: str, headers: dict[str, str]):
+    receipt = headers.get("x-siwa-receipt")
+    signature = headers.get("x-siwa-signature")
+    sig_input = headers.get("x-siwa-signature-input", "")
+    if not key or not receipt or not signature:
+        return None
+
+    cache_key = _sha256_hex(f"{key}\n{authority}\n{receipt}")
+    now = time.time()
+
+    with _lease_lock:
+        entry = _lease_cache.get(cache_key)
+        if entry is None:
+            return None
+        agent, expires_at = entry
+        if now >= expires_at:
+            _lease_cache.pop(cache_key, None)
+            return None
+
+        wallet = (headers.get("x-agent-wallet-address") or "").lower()
+        try:
+            chain_id = int(headers.get("x-agent-chain-id", ""))
+        except ValueError:
+            return None
+
+        if wallet != agent.get("walletAddress") or chain_id != agent.get("chainId"):
+            return None
+
+        # Never downgrade a PQ-enrolled agent locally: require matching PQ key id & sig2.
+        effective_policy = agent.get("effectivePolicy")
+        if effective_policy and effective_policy != "ecc_only":
+            if (
+                headers.get("x-siwa-pq-key-id") != agent.get("pqKeyId")
+                or "sig2=" not in sig_input
+                or "sig2=" not in signature
+            ):
+                return None
+
+        ts = _parse_timestamp_unix(headers.get("x-timestamp"))
+        if ts is None or abs(now - ts) > CLOCK_TOLERANCE_SECONDS:
+            return None
+
+        sig_key = _sha256_hex(f"{cache_key}\n{signature}")
+        seen_until = _local_replays.get(sig_key)
+        if seen_until is not None and seen_until > now:
+            return refused(401, "replayed_request", "This signed request has already been used.")
+
+        if len(_local_replays) >= MAX_LOCAL_REPLAYS:
+            expired_keys = [k for k, exp in _local_replays.items() if exp <= now]
+            for k in expired_keys:
+                _local_replays.pop(k, None)
+            while len(_local_replays) >= MAX_LOCAL_REPLAYS:
+                _local_replays.popitem(last=False)
+
+        _local_replays[sig_key] = now + CLOCK_TOLERANCE_SECONDS
+        _lease_cache.move_to_end(cache_key)
+        return ({**agent, "leased": True}, None)
+
+
+def _store_read_lease(key: str | None, authority: str, headers: dict[str, str], agent: dict):
+    receipt = headers.get("x-siwa-receipt")
+    signature = headers.get("x-siwa-signature")
+    if not key or not receipt or not agent.get("leaseExpiresAt"):
+        return
+
+    expires_at = _parse_iso_unix(agent.get("leaseExpiresAt"))
+    now = time.time()
+    if expires_at is None or expires_at <= now:
+        return
+
+    cache_key = _sha256_hex(f"{key}\n{authority}\n{receipt}")
+    with _lease_lock:
+        if cache_key not in _lease_cache and len(_lease_cache) >= MAX_LEASE_CACHE:
+            _lease_cache.popitem(last=False)
+        _lease_cache[cache_key] = (agent, expires_at)
+        _lease_cache.move_to_end(cache_key)
+        if signature:
+            _local_replays[_sha256_hex(f"{cache_key}\n{signature}")] = now + CLOCK_TOLERANCE_SECONDS
+
 
 def refused(status, code, message, retry_after=None):
     refusal = {"status": status, "code": code, "message": message, "retry_after": retry_after}
@@ -52,15 +175,23 @@ def unavailable(retry_after=None):
     return refused(503, "service_unavailable", message, retry_after)
 
 
-def check_agent(method, path, host, headers, body=b"", *, key=None):
+def check_agent(
+    method,
+    path,
+    host,
+    headers,
+    body=b"",
+    *,
+    key=None,
+    read_only=False,
+    timeout=DEFAULT_TIMEOUT_SECONDS,
+):
     """Asks SIWA whether an agent signed this exact request for your site.
 
     Returns (agent, refusal): exactly one is None. `agent` is SIWA's answer about the
     agent; `refusal` is {"status", "code", "message", "retry_after"}, ready to send back
-    as it is. `path` keeps the query string. `host` is the public host agents send to:
-    the Host header, or behind a proxy the public one. `headers` is any mapping of the
-    request's headers, in any letter case, and `body` the exact bytes received. `key`
-    is SIWA_SERVER_KEY unless given.
+    as it is. Set `read_only=True` on GET/HEAD routes to enable local read-lease caching
+    (including PQ-enrolled agents). Recommended production `timeout`: 1.5–2.5 seconds.
     """
     if key is None:
         key = os.environ.get("SIWA_SERVER_KEY")
@@ -73,12 +204,23 @@ def check_agent(method, path, host, headers, body=b"", *, key=None):
     if not isinstance(host, str) or not host.strip():
         return refused(400, "bad_request", "Host header is required.")
 
+    norm_method = method.upper()
+    authority = host.strip().lower()
+    can_lease = bool(read_only) and norm_method in ("GET", "HEAD") and not body
+
+    if can_lease:
+        leased = _try_read_lease(key, authority, headers)
+        if leased is not None:
+            return leased
+
     check = {
-        "method": method,
+        "method": norm_method,
         "path": path,
-        "authority": host.strip().lower(),
+        "authority": authority,
         "headers": {name: headers[name] for name in SIGNED_HEADERS if name in headers},
     }
+    if can_lease:
+        check["lease"] = True
 
     if body:
         digest = base64.b64encode(hashlib.sha256(body).digest()).decode()
@@ -100,7 +242,7 @@ def check_agent(method, path, host, headers, body=b"", *, key=None):
 
     # This waits for SIWA, so an async server runs check_agent with asyncio.to_thread.
     try:
-        answer = opener.open(request, timeout=10)
+        answer = opener.open(request, timeout=timeout)
     except urllib.error.HTTPError as refusal:
         answer = refusal  # urllib raises every answer but a 2xx; it is still SIWA's answer.
     except (OSError, http.client.HTTPException) as error:
@@ -113,10 +255,24 @@ def check_agent(method, path, host, headers, body=b"", *, key=None):
         said = None
 
     if answer.status == 200 and said is not None:
+        if can_lease:
+            _store_read_lease(key, authority, headers, said["data"])
         return said["data"], None
 
     error = (said or {}).get("error") or {}
     code = error.get("code")
+
+    # Per-site policy or denylist refusal is an agent-facing 403.
+    if answer.status == 403 and code and (code == "agent_blocked" or code.startswith("site_policy_")):
+        policy_refusal = {
+            "status": 403,
+            "code": code,
+            "message": error.get("message"),
+            "retry_after": None,
+        }
+        if error.get("hint"):
+            policy_refusal["hint"] = error["hint"]
+        return None, policy_refusal
 
     # A 401 or 409 whose code does not begin `site_` is about the agent's own request.
     if answer.status in (401, 409) and code and not code.startswith("site_"):
@@ -174,6 +330,7 @@ class PracticeSite(BaseHTTPRequestHandler):
                 "caller": agent["subject"],
                 "wallet": agent["walletAddress"],
                 "visits": count,
+                "effectivePolicy": agent.get("effectivePolicy"),
                 "listing": agent["agentRegistration"],
                 "person": agent["agentBook"],
             },

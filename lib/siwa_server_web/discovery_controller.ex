@@ -28,7 +28,7 @@ defmodule SiwaServerWeb.DiscoveryController do
     conn
     |> put_status(status)
     |> put_resp_header("cache-control", "no-store")
-    |> json(Map.take(readiness, [:ready]))
+    |> json(Map.take(readiness, [:ready, :degraded]))
   end
 
   def daily_stats(conn, _params) do

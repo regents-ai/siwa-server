@@ -252,6 +252,18 @@ defmodule SiwaServerWeb.Plugs.ScannerTarpit do
   defp site_to_service_route?("DELETE", ["api", "control", "v1", "sites", _id, "keys", _key_id]),
     do: true
 
+  defp site_to_service_route?(method, ["api", "control", "v1", "sites", _id, "blocked-agents"])
+       when method in ["GET", "POST"],
+       do: true
+
+  defp site_to_service_route?(
+         "DELETE",
+         ["api", "control", "v1", "sites", _id, "blocked-agents", _block_id]
+       ),
+       do: true
+
+  defp site_to_service_route?("GET", ["api", "control", "v1", "sites", _id, "events"]), do: true
+
   defp site_to_service_route?("POST", ["api", "control", "v1", "billing", action])
        when action in ["checkout", "portal"],
        do: true

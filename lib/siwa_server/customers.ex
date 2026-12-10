@@ -30,9 +30,20 @@ defmodule SiwaServer.Customers do
 
   alias SiwaServer.{Billing, Config, RateLimiter, Repo}
   alias SiwaServer.Billing.{ActiveAgent, Invoices, Period, Subscription}
-  alias SiwaServer.Customers.{Customer, Site, SiteCredential, SiteFile}
+
+  alias SiwaServer.Customers.{
+    Customer,
+    Site,
+    SiteBlockedAgent,
+    SiteCredential,
+    SiteFile,
+    SiteVerificationEvent
+  }
 
   @max_keys 5
+  @max_blocked_agents 1_000
+  @default_events_limit 25
+  @max_events_limit 100
   @internal_owner_did "internal:regents"
   @internal_customer_name "Regents Internal"
 
@@ -157,33 +168,33 @@ defmodule SiwaServer.Customers do
   @doc "Adds a site to the customer."
   @spec create_site(did(), map()) :: {:ok, Site.t()} | refusal()
   def create_site(did, params) do
-    with {:ok, params} <- body(params, ~w(name audience environment origins)),
+    with {:ok, params} <- body(params, ~w(name audience environment origins policies)),
+         {:ok, flat} <- flatten_site_policies(params),
          {:ok, customer} <- fetch_customer(did) do
-      %Site{customer_id: customer.id} |> Site.create_changeset(params) |> Repo.insert()
+      %Site{customer_id: customer.id} |> Site.create_changeset(flat) |> Repo.insert()
     end
   end
 
-  @doc "Renames a site or changes its origins."
+  @doc "Renames a site, changes its origins, or updates its trust policies."
   @spec update_site(did(), String.t(), map()) :: {:ok, Site.t()} | refusal()
   def update_site(did, id, params) do
-    with {:ok, params} <- body(params, ~w(name origins)),
+    with {:ok, params} <- body(params, ~w(name origins policies)),
+         {:ok, flat} <- flatten_site_policies(params),
          {:ok, customer} <- fetch_customer(did),
          {:ok, site} <- fetch_site(customer, id) do
-      site |> Site.update_changeset(params) |> Repo.update()
+      site |> Site.update_changeset(flat) |> Repo.update()
     end
   end
 
   @doc """
-  Checks a production site's origins now: reads each origin's site file
-  (`SiwaServer.Customers.SiteFile`), all at once, and compares it, surrounding
-  whitespace ignored, with the site's token. When every origin serves it, the
-  site is verified, with the time. Otherwise the check keeps its time and the
-  first of the site's origins that failed, with why, and the site stays
-  unverified. At most 10 checks a minute for each site.
+  Checks a production site's pending origins now: reads each unverified origin's
+  site file (`SiwaServer.Customers.SiteFile`) concurrently and compares it,
+  surrounding whitespace ignored, with the site's token.
 
-  A verified site is answered as it is, with nothing read. The result is kept
-  only for the origins that were read: a site whose origins changed meanwhile,
-  or that another check verified, is answered as it now is.
+  Already-verified origins remain live throughout: any origin that proves
+  ownership is added to `verified_origins` immediately so zero-downtime origin
+  additions never interrupt verified origins. Once every origin in `origins` is
+  proven, `origin_proof` becomes `:verified`. At most 10 checks a minute per site.
   """
   @spec check_site_proof(did(), String.t()) :: {:ok, Site.t()} | refusal()
   def check_site_proof(did, id) do
@@ -195,11 +206,22 @@ defmodule SiwaServer.Customers do
   defp check_proof(_customer, %Site{environment: :sandbox}),
     do: {:error, {409, "site_proof_not_needed", "a sandbox site needs no proof of its origins"}}
 
-  defp check_proof(_customer, %Site{origin_proof: :verified} = site), do: {:ok, site}
+  defp check_proof(_customer, %Site{origin_proof: :verified} = site) do
+    if Site.pending_origins(site) == [],
+      do: {:ok, site},
+      else: check_pending_origins(site)
+  end
 
   defp check_proof(customer, %Site{origin_proof: :unverified} = site) do
     with :ok <- allowance(:siwa_site_proof, site.id),
-         do: record_proof(customer, site, first_failure(site))
+         do: record_proof(customer, site, probe_pending_origins(site))
+  end
+
+  defp check_pending_origins(%Site{} = site) do
+    with :ok <- allowance(:siwa_site_proof, site.id) do
+      customer = Repo.get!(Customer, site.customer_id)
+      record_proof(customer, site, probe_pending_origins(site))
+    end
   end
 
   defp allowance(name, key) do
@@ -216,18 +238,18 @@ defmodule SiwaServer.Customers do
     end
   end
 
-  # Each read ends within the site file's own time limit, so none is cut short here.
-  defp first_failure(site) do
-    site.origins
+  # Probes every pending (unverified) origin in parallel; already-verified origins
+  # stay proven so adding a new origin never breaks live traffic on existing ones.
+  defp probe_pending_origins(site) do
+    pending = Site.pending_origins(site)
+
+    pending
     |> Task.async_stream(&proof_at(&1, site.origin_proof_token),
-      max_concurrency: length(site.origins),
+      max_concurrency: max(length(pending), 1),
       timeout: :infinity
     )
-    |> Enum.zip(site.origins)
-    |> Enum.find_value(fn
-      {{:ok, :proven}, _origin} -> nil
-      {{:ok, reason}, origin} -> {origin, reason}
-    end)
+    |> Enum.zip(pending)
+    |> Enum.map(fn {{:ok, result}, origin} -> {origin, result} end)
   end
 
   defp proof_at(origin, token) do
@@ -237,33 +259,162 @@ defmodule SiwaServer.Customers do
     end
   end
 
-  defp record_proof(customer, site, failure) do
+  defp record_proof(customer, site, outcomes) do
     now = DateTime.utc_now(:second)
-
-    outcome =
-      case failure do
-        nil ->
-          [
-            origin_proof: :verified,
-            origin_proof_verified_at: now,
-            origin_proof_failure: nil,
-            origin_proof_failed_origin: nil
-          ]
-
-        {origin, reason} ->
-          [origin_proof_failure: reason, origin_proof_failed_origin: origin]
-      end
+    outcome_fields = build_proof_outcome(site, outcomes, now)
 
     checked =
       from s in Site,
-        where:
-          s.id == ^site.id and s.origins == ^site.origins and s.origin_proof == :unverified and
-            is_nil(s.archived_at),
+        where: s.id == ^site.id and s.origins == ^site.origins and is_nil(s.archived_at),
         select: s
 
-    case Repo.update_all(checked, set: [origin_proof_checked_at: now, updated_at: now] ++ outcome) do
+    case Repo.update_all(
+           checked,
+           set: [origin_proof_checked_at: now, updated_at: now] ++ outcome_fields
+         ) do
       {1, [recorded]} -> {:ok, recorded}
       {0, []} -> fetch_site(customer, site.id)
+    end
+  end
+
+  defp build_proof_outcome(site, outcomes, now) do
+    now_iso = DateTime.to_iso8601(now)
+    previously_verified = Site.active_origins(site)
+    newly_verified = for {origin, :proven} <- outcomes, do: origin
+
+    merged_verified =
+      Enum.filter(site.origins, &(&1 in previously_verified or &1 in newly_verified))
+
+    updated_results = merge_proof_results(site, outcomes, now_iso)
+
+    if merged_verified == site.origins do
+      [
+        origin_proof: :verified,
+        verified_origins: merged_verified,
+        origin_proof_results: updated_results,
+        origin_proof_verified_at: now,
+        origin_proof_failure: nil,
+        origin_proof_failed_origin: nil
+      ]
+    else
+      {failed_origin, reason} = first_proof_failure(outcomes)
+
+      [
+        origin_proof: :unverified,
+        verified_origins: merged_verified,
+        origin_proof_results: updated_results,
+        origin_proof_verified_at:
+          if(newly_verified != [], do: now, else: site.origin_proof_verified_at),
+        origin_proof_failure: reason,
+        origin_proof_failed_origin: failed_origin
+      ]
+    end
+  end
+
+  defp merge_proof_results(site, outcomes, now_iso) do
+    prev_results = Map.take(site.origin_proof_results || %{}, site.origins)
+
+    Enum.reduce(outcomes, prev_results, fn
+      {origin, :proven}, acc ->
+        Map.put(acc, origin, %{
+          "state" => "verified",
+          "checkedAt" => now_iso,
+          "verifiedAt" => now_iso
+        })
+
+      {origin, reason}, acc ->
+        Map.put(acc, origin, %{
+          "state" => "failed",
+          "checkedAt" => now_iso,
+          "failureReason" => Atom.to_string(reason)
+        })
+    end)
+  end
+
+  defp first_proof_failure(outcomes) do
+    Enum.find_value(outcomes, {nil, nil}, fn
+      {_origin, :proven} -> nil
+      {origin, reason} -> {origin, reason}
+    end)
+  end
+
+  @doc "Lists per-site blocked agent entries, newest first."
+  @spec list_blocked_agents(did(), String.t()) :: {:ok, [SiteBlockedAgent.t()]} | refusal()
+  def list_blocked_agents(did, site_id) do
+    with {:ok, customer} <- fetch_customer(did),
+         {:ok, site} <- fetch_site(customer, site_id) do
+      {:ok,
+       Repo.all(
+         from b in SiteBlockedAgent,
+           where: b.site_id == ^site.id,
+           order_by: [desc: b.inserted_at, desc: b.id]
+       )}
+    end
+  end
+
+  @doc "Blocks an agent subject or World AgentBook humanId on a site."
+  @spec block_agent(did(), String.t(), map()) :: {:ok, SiteBlockedAgent.t()} | refusal()
+  def block_agent(did, site_id, params) do
+    with {:ok, params} <- body(params, ~w(kind value reason)),
+         {:ok, customer} <- fetch_customer(did) do
+      Repo.transact(fn -> insert_blocked_agent(customer, site_id, params) end)
+    end
+  end
+
+  defp insert_blocked_agent(customer, site_id, params) do
+    with {:ok, site} <- fetch_site(customer, site_id, lock: true),
+         :ok <- room_for_blocked_agent(site) do
+      %SiteBlockedAgent{site_id: site.id}
+      |> SiteBlockedAgent.create_changeset(params)
+      |> Repo.insert()
+    end
+  end
+
+  @doc "Removes a blocked agent entry from a site."
+  @spec unblock_agent(did(), String.t(), String.t()) :: {:ok, SiteBlockedAgent.t()} | refusal()
+  def unblock_agent(did, site_id, block_id) do
+    with {:ok, customer} <- fetch_customer(did),
+         {:ok, site} <- fetch_site(customer, site_id),
+         {:ok, entry} <- fetch_blocked_agent(site, block_id) do
+      Repo.delete(entry)
+    end
+  end
+
+  @doc "True when `subject` or `human_id` is on `site_id`'s denylist."
+  @spec blocked_agent?(String.t(), String.t(), String.t() | nil) :: boolean()
+  def blocked_agent?(site_id, subject, nil) do
+    Repo.exists?(
+      from(b in SiteBlockedAgent,
+        where: b.site_id == ^site_id and b.kind == :subject and b.value == ^subject
+      ),
+      log: false
+    )
+  end
+
+  def blocked_agent?(site_id, subject, human_id) when is_binary(human_id) do
+    normalized_human =
+      if String.starts_with?(human_id, "0x"), do: String.downcase(human_id), else: human_id
+
+    Repo.exists?(
+      from(b in SiteBlockedAgent,
+        where:
+          b.site_id == ^site_id and
+            ((b.kind == :subject and b.value == ^subject) or
+               (b.kind == :human and b.value == ^normalized_human))
+      ),
+      log: false
+    )
+  end
+
+  @doc "Lists recent verification events recorded for a site (Live Request Inspector)."
+  @spec list_site_events(did(), String.t(), map()) ::
+          {:ok, [SiteVerificationEvent.t()]} | refusal()
+  def list_site_events(did, site_id, params \\ %{}) do
+    with {:ok, params} <- query(params, ~w(limit)),
+         {:ok, limit} <- parse_events_limit(params["limit"]),
+         {:ok, customer} <- fetch_customer(did),
+         {:ok, site} <- fetch_site(customer, site_id) do
+      {:ok, SiteVerificationEvent.recent_for_site(site.id, limit)}
     end
   end
 
@@ -444,11 +595,20 @@ defmodule SiwaServer.Customers do
   end
 
   defp upsert_internal_site!(customer, audience, origins, now) do
+    now_iso = DateTime.to_iso8601(now)
+
+    results =
+      Map.new(origins, fn origin ->
+        {origin, %{"state" => "verified", "checkedAt" => now_iso, "verifiedAt" => now_iso}}
+      end)
+
     case Repo.get_by(Site, audience: audience) do
       %Site{customer_id: customer_id} = existing when customer_id == customer.id ->
         existing
         |> Ecto.Changeset.change(
           origins: origins,
+          verified_origins: origins,
+          origin_proof_results: results,
           origin_proof: :verified,
           origin_proof_checked_at: now,
           origin_proof_verified_at: existing.origin_proof_verified_at || now,
@@ -468,6 +628,8 @@ defmodule SiwaServer.Customers do
           audience: audience,
           environment: :production,
           origins: origins,
+          verified_origins: origins,
+          origin_proof_results: results,
           origin_proof: :verified,
           origin_proof_checked_at: now,
           origin_proof_verified_at: now
@@ -481,6 +643,80 @@ defmodule SiwaServer.Customers do
       from(k in SiteCredential, where: k.site_id == ^site_id and is_nil(k.revoked_at)),
       :count
     )
+  end
+
+  defp flatten_site_policies(%{"policies" => policies} = params) when is_map(policies) do
+    allowed = ~w(requirePqHybrid requireAgentBook requireErc8004)
+
+    with [] <- Map.keys(policies) -- allowed,
+         true <- Enum.all?(Map.values(policies), &is_boolean/1) do
+      mapped =
+        %{}
+        |> maybe_put_policy("require_pq_hybrid", policies, "requirePqHybrid")
+        |> maybe_put_policy("require_agent_book", policies, "requireAgentBook")
+        |> maybe_put_policy("require_erc8004", policies, "requireErc8004")
+
+      {:ok, params |> Map.delete("policies") |> Map.merge(mapped)}
+    else
+      _invalid ->
+        {:error,
+         {400, "control_request_invalid",
+          "policies may only contain boolean requirePqHybrid, requireAgentBook, or requireErc8004"}}
+    end
+  end
+
+  defp flatten_site_policies(%{"policies" => _invalid}),
+    do: {:error, {400, "control_request_invalid", "policies must be a JSON object of booleans"}}
+
+  defp flatten_site_policies(params), do: {:ok, params}
+
+  defp maybe_put_policy(acc, target, source, key) do
+    case Map.fetch(source, key) do
+      {:ok, val} -> Map.put(acc, target, val)
+      :error -> acc
+    end
+  end
+
+  defp parse_events_limit(nil), do: {:ok, @default_events_limit}
+
+  defp parse_events_limit(raw) when is_binary(raw) do
+    case Integer.parse(raw) do
+      {n, ""} when n in 1..@max_events_limit ->
+        {:ok, n}
+
+      _invalid ->
+        {:error,
+         {422, "control_request_invalid",
+          "limit must be an integer between 1 and #{@max_events_limit}"}}
+    end
+  end
+
+  defp parse_events_limit(_invalid),
+    do:
+      {:error,
+       {422, "control_request_invalid",
+        "limit must be an integer between 1 and #{@max_events_limit}"}}
+
+  defp fetch_blocked_agent(site, id) do
+    with {:ok, id} <- Ecto.UUID.cast(id),
+         %SiteBlockedAgent{} = entry <-
+           Repo.get_by(SiteBlockedAgent, id: id, site_id: site.id) do
+      {:ok, entry}
+    else
+      _missing ->
+        {:error, {404, "blocked_agent_not_found", "this site has no such blocked agent entry"}}
+    end
+  end
+
+  defp room_for_blocked_agent(site) do
+    count = Repo.aggregate(from(b in SiteBlockedAgent, where: b.site_id == ^site.id), :count)
+
+    if count < @max_blocked_agents,
+      do: :ok,
+      else:
+        {:error,
+         {409, "site_block_limit",
+          "this site already has #{@max_blocked_agents} blocked agent entries"}}
   end
 
   defp body(params, fields),

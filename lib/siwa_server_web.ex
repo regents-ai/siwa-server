@@ -18,7 +18,7 @@ defmodule SiwaServerWeb do
   """
 
   def static_paths,
-    do: ~w(assets fonts images agent site favicon.ico robots.txt skill.md websites.md)
+    do: ~w(assets fonts images agent site favicon.ico robots.txt skill.md websites.md pq.md)
 
   def router do
     quote do

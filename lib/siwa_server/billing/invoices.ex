@@ -167,7 +167,7 @@ defmodule SiwaServer.Billing.Invoices do
 
     fee =
       period.active_agents
-      |> Price.fee_cents()
+      |> Price.fee_cents(period.price_version)
       |> Decimal.round(0, :half_up)
       |> Decimal.to_integer()
 

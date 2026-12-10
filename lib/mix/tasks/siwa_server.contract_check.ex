@@ -31,10 +31,23 @@ defmodule Mix.Tasks.SiwaServer.ContractCheck do
       MapSet.new(~w(200 400 404 409 413 415 429 502 503)),
     {"POST", "/api/shared/siwa/agent-book/accept"} =>
       MapSet.new(~w(200 400 401 404 409 413 415 429 502 503)),
+    {"GET", "/api/shared/siwa/pq/status"} => MapSet.new(~w(200 400 429 503)),
     {"POST", "/api/shared/siwa/pq/enroll-challenge"} =>
       MapSet.new(~w(200 400 409 413 415 429 500 503)),
     {"POST", "/api/shared/siwa/pq/enroll"} =>
       MapSet.new(~w(200 400 401 404 409 413 415 429 500 502 503)),
+    {"POST", "/api/shared/siwa/pq/rotate-challenge"} =>
+      MapSet.new(~w(200 400 404 409 413 415 429 503)),
+    {"POST", "/api/shared/siwa/pq/rotate"} =>
+      MapSet.new(~w(200 400 401 404 409 413 415 429 502 503)),
+    {"POST", "/api/shared/siwa/pq/revoke-challenge"} =>
+      MapSet.new(~w(200 400 404 409 413 415 429 503)),
+    {"POST", "/api/shared/siwa/pq/revoke"} =>
+      MapSet.new(~w(200 400 401 404 409 413 415 429 502 503)),
+    {"POST", "/api/shared/siwa/pq/policy-challenge"} =>
+      MapSet.new(~w(200 400 404 409 413 415 429 503)),
+    {"POST", "/api/shared/siwa/pq/policy"} =>
+      MapSet.new(~w(200 400 401 404 409 413 415 429 502 503)),
     {"GET", "/agent-profiles/{profile_id}"} => MapSet.new(~w(200 404 429 503)),
     {"POST", "/api/shared/siwa/wallet/nonce"} =>
       MapSet.new(~w(200 400 401 403 404 413 415 429 500 503)),
@@ -56,6 +69,12 @@ defmodule Mix.Tasks.SiwaServer.ContractCheck do
     {"GET", "/api/control/v1/sites/{id}/keys"} => MapSet.new(~w(200 401 404 503)),
     {"POST", "/api/control/v1/sites/{id}/keys"} => MapSet.new(~w(201 401 404 409 503)),
     {"DELETE", "/api/control/v1/sites/{id}/keys/{key_id}"} => MapSet.new(~w(200 401 404 503)),
+    {"GET", "/api/control/v1/sites/{id}/blocked-agents"} => MapSet.new(~w(200 401 404 503)),
+    {"POST", "/api/control/v1/sites/{id}/blocked-agents"} =>
+      MapSet.new(~w(201 400 401 404 409 413 415 422 503)),
+    {"DELETE", "/api/control/v1/sites/{id}/blocked-agents/{block_id}"} =>
+      MapSet.new(~w(200 401 404 503)),
+    {"GET", "/api/control/v1/sites/{id}/events"} => MapSet.new(~w(200 400 401 404 422 503)),
     {"POST", "/api/control/v1/billing/checkout"} =>
       MapSet.new(~w(200 400 401 404 409 413 415 422 502 503)),
     {"POST", "/api/control/v1/billing/portal"} =>

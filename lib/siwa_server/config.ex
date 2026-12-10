@@ -73,23 +73,39 @@ defmodule SiwaServer.Config do
     end
   end
 
+  defmodule Stripe do
+    @moduledoc """
+    Stripe billing settings with secret fields redacted from `Inspect` output so
+    exceptions, crash logs, and IEx sessions never reveal live credentials.
+    """
+
+    @derive {Inspect, except: [:secret_key, :webhook_secret]}
+    defstruct [
+      :secret_key,
+      :webhook_secret,
+      :price_id,
+      :accepted_price_ids,
+      :meter_event_name,
+      :portal_origins
+    ]
+
+    @type t :: %__MODULE__{
+            secret_key: String.t(),
+            webhook_secret: String.t(),
+            price_id: String.t(),
+            accepted_price_ids: [String.t(), ...],
+            meter_event_name: String.t(),
+            portal_origins: [String.t(), ...]
+          }
+  end
+
   @doc """
   The Stripe settings billing runs on, or `:error` while any is unset: billing
   is then off. The secret key, the webhook signing secret, the one price
   customers subscribe to, the meter event name its usage is reported under, and
   the origins of the pages a person may return to from Stripe.
   """
-  @spec stripe() ::
-          {:ok,
-           %{
-             secret_key: String.t(),
-             webhook_secret: String.t(),
-             price_id: String.t(),
-             accepted_price_ids: [String.t(), ...],
-             meter_event_name: String.t(),
-             portal_origins: [String.t(), ...]
-           }}
-          | :error
+  @spec stripe() :: {:ok, Stripe.t()} | :error
   def stripe do
     stripe = Application.fetch_env!(:siwa_server, :stripe) |> Map.new()
 
@@ -99,7 +115,7 @@ defmodule SiwaServer.Config do
       end)
 
     if Enum.all?(Map.values(stripe), &(&1 not in [nil, []])),
-      do: {:ok, stripe},
+      do: {:ok, struct!(Stripe, stripe)},
       else: :error
   end
 

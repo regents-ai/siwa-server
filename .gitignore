@@ -42,3 +42,6 @@ layer3.md
 
 # Python bytecode written when the agent helper is run locally.
 __pycache__/
+
+# Local Playwright / e2e run artifacts.
+e2e/test-results/

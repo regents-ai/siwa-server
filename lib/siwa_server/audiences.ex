@@ -56,25 +56,25 @@ defmodule SiwaServer.Audiences do
 
   @doc """
   Whether agents may sign in for a customer's site: one that is not archived,
-  and is a sandbox site or a production site whose origins are proven.
+  and is a sandbox site or a production site with at least one verified origin.
   """
   @spec usable?(Site.t()) :: boolean()
   def usable?(%Site{archived_at: nil, environment: :sandbox}), do: true
 
-  def usable?(%Site{archived_at: nil, environment: :production, origin_proof: :verified}),
-    do: true
+  def usable?(%Site{archived_at: nil, environment: :production} = site),
+    do: Site.active_origins(site) != []
 
   def usable?(%Site{}), do: false
 
   # The same rule as `usable?/1`, asked of the database.
   defp site_origins(audience) do
-    Repo.one(
-      from s in Site,
-        where:
-          s.audience == ^audience and is_nil(s.archived_at) and
-            (s.environment == :sandbox or s.origin_proof == :verified),
-        select: s.origins
-    ) || []
+    case Repo.one(
+           from s in Site,
+             where: s.audience == ^audience and is_nil(s.archived_at)
+         ) do
+      %Site{} = site -> Site.active_origins(site)
+      nil -> []
+    end
   end
 
   # `usable?/1` for a production site, asked of the database.
@@ -82,8 +82,9 @@ defmodule SiwaServer.Audiences do
     Repo.one(
       from s in Site,
         where:
-          ^origin in s.origins and is_nil(s.archived_at) and s.environment == :production and
-            s.origin_proof == :verified,
+          is_nil(s.archived_at) and s.environment == :production and
+            (^origin in s.verified_origins or
+               (s.origin_proof == :verified and ^origin in s.origins)),
         order_by: [desc_nulls_last: s.origin_proof_verified_at, asc: s.id],
         limit: 1,
         select: s.audience

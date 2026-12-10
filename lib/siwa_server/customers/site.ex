@@ -54,22 +54,72 @@ defmodule SiwaServer.Customers.Site do
     field :audience, :string
     field :environment, Ecto.Enum, values: [:sandbox, :production]
     field :origins, {:array, :string}
+    field :verified_origins, {:array, :string}, default: []
+    field :origin_proof_results, :map, default: %{}
     field :origin_proof, Ecto.Enum, values: [:unverified, :verified]
     field :origin_proof_token, :string, read_after_writes: true
     field :origin_proof_checked_at, :utc_datetime
     field :origin_proof_verified_at, :utc_datetime
     field :origin_proof_failure, Ecto.Enum, values: @proof_failures
     field :origin_proof_failed_origin, :string
+    field :require_pq_hybrid, :boolean, default: false
+    field :require_agent_book, :boolean, default: false
+    field :require_erc8004, :boolean, default: false
     field :archived_at, :utc_datetime
 
     timestamps(type: :utc_datetime)
+  end
+
+  @doc "Origins currently authorized to serve traffic for `site`."
+  @spec active_origins(t()) :: [String.t()]
+  def active_origins(%__MODULE__{archived_at: archived}) when not is_nil(archived), do: []
+
+  def active_origins(%__MODULE__{environment: :sandbox, origins: origins}) when is_list(origins),
+    do: origins
+
+  def active_origins(%__MODULE__{
+        environment: :production,
+        origins: origins,
+        verified_origins: verified,
+        origin_proof: proof
+      })
+      when is_list(origins) do
+    cond do
+      is_list(verified) and verified != [] ->
+        Enum.filter(origins, &(&1 in verified))
+
+      proof == :verified ->
+        origins
+
+      true ->
+        []
+    end
+  end
+
+  def active_origins(%__MODULE__{}), do: []
+
+  @doc "Production origins awaiting `/.well-known/siwa-site.txt` verification."
+  @spec pending_origins(t()) :: [String.t()]
+  def pending_origins(%__MODULE__{environment: :sandbox}), do: []
+
+  def pending_origins(%__MODULE__{origins: origins} = site) do
+    active = active_origins(site)
+    Enum.reject(origins, &(&1 in active))
   end
 
   @doc "A new site from its name, audience, environment and origins."
   @spec create_changeset(t(), map()) :: Ecto.Changeset.t()
   def create_changeset(site, params) do
     site
-    |> cast(params, [:name, :audience, :environment, :origins])
+    |> cast(params, [
+      :name,
+      :audience,
+      :environment,
+      :origins,
+      :require_pq_hybrid,
+      :require_agent_book,
+      :require_erc8004
+    ])
     |> validate_required([:name, :audience, :environment, :origins])
     |> validate_change(:audience, &audience/2)
     |> unique_constraint(:audience)
@@ -77,11 +127,17 @@ defmodule SiwaServer.Customers.Site do
     |> validate_name_and_origins()
   end
 
-  @doc "A new name or new origins for a site."
+  @doc "A new name, origins, or trust policies for a site."
   @spec update_changeset(t(), map()) :: Ecto.Changeset.t()
   def update_changeset(site, params) do
     site
-    |> cast(params, [:name, :origins])
+    |> cast(params, [
+      :name,
+      :origins,
+      :require_pq_hybrid,
+      :require_agent_book,
+      :require_erc8004
+    ])
     |> validate_required([:name, :origins])
     |> validate_name_and_origins()
   end
@@ -139,16 +195,41 @@ defmodule SiwaServer.Customers.Site do
 
   defp origin_message(:sandbox), do: "must each be http://localhost and a port, with nothing else"
 
+  # Preserve proof for already-verified origins so adding, removing, or reordering
+  # origins on a live production site never causes downtime on proven origins.
   defp unverified_when_origins_change(changeset) do
-    if get_field(changeset, :environment) == :production and changed?(changeset, :origins),
-      do:
-        change(changeset,
-          origin_proof: :unverified,
-          origin_proof_checked_at: nil,
-          origin_proof_verified_at: nil,
-          origin_proof_failure: nil,
-          origin_proof_failed_origin: nil
-        ),
-      else: changeset
+    if get_field(changeset, :environment) == :production and changed?(changeset, :origins) do
+      new_origins = get_field(changeset, :origins) || []
+      prev_verified = active_origins(changeset.data)
+      kept_verified = Enum.filter(new_origins, &(&1 in prev_verified))
+
+      prev_results = changeset.data.origin_proof_results || %{}
+      kept_results = Map.take(prev_results, new_origins)
+      all_verified? = new_origins != [] and kept_verified == new_origins
+
+      base = [
+        verified_origins: kept_verified,
+        origin_proof_results: kept_results,
+        origin_proof_failure: nil,
+        origin_proof_failed_origin: nil
+      ]
+
+      if all_verified? do
+        change(changeset, [origin_proof: :verified] ++ base)
+      else
+        change(
+          changeset,
+          [
+            origin_proof: :unverified,
+            origin_proof_checked_at:
+              if(kept_verified == [], do: nil, else: changeset.data.origin_proof_checked_at),
+            origin_proof_verified_at:
+              if(kept_verified == [], do: nil, else: changeset.data.origin_proof_verified_at)
+          ] ++ base
+        )
+      end
+    else
+      changeset
+    end
   end
 end

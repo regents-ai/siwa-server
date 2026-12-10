@@ -1841,6 +1841,10 @@ Optional, once:
                                    accept the person who vouched for you with World ID
   pq-enroll [--force]              enroll a local ML-DSA-65 key for SIWA v3 hybrid
                                    post-quantum request signing
+  pq-status                        show your server-side SIWA v3 post-quantum status and policy
+  pq-rotate [--keep-previous]      rotate to a new ML-DSA-65 key (revokes previous unless kept)
+  pq-revoke --pq-key-id ID         revoke a non-last active ML-DSA-65 key
+  pq-upgrade                       monotonically upgrade your SIWA v3 policy to pq_only
 
 Settings:
   SIWA_AGENT_HOME                  where your key is kept (default ~/.siwa-agent)
@@ -2350,6 +2354,170 @@ async function pqEnroll(config, args) {
   return printResponse(enrollResult);
 }
 
+async function pqStatus(config, args) {
+  if (args.length > 0) throw new SiwaError(`unknown argument ${args[0]}`);
+  const key = requireKey(config);
+  const localPq = loadPqKey(config, key);
+  const query = new URLSearchParams({ wallet_address: key.address, chain_id: String(chainId(key)) });
+  const result = await httpJson("GET", `${config.broker}/api/shared/siwa/pq/status?${query}`);
+  if (result.status === 200 && result.body && typeof result.body === "object") {
+    result.body = {
+      ...result.body,
+      localPqKeyId: localPq ? localPq.pq_key_id : null,
+      localPqPolicy: localPq?.policy ?? null,
+    };
+  }
+  return printResponse(result);
+}
+
+async function pqRotate(config, args) {
+  const keepPrevious = takeFlag(args, "--keep-previous");
+  if (args.length > 0) throw new SiwaError(`unknown argument ${args[0]}`);
+  const key = requireKey(config);
+  const current = loadPqKey(config, key);
+  if (!current) throw new SiwaError(`no local post-quantum key at ${pqKeyPath(config)}; run pq-enroll first`);
+  const currentSeed = Buffer.from(current.seed_b64, "base64");
+  const newSeed = randomBytes(32);
+  const newPub = await mldsa65PublicKeyFromSeed(newSeed);
+  const newPubB64 = newPub.toString("base64");
+  const expectedNewId = pqKeyIdFor(newPub);
+  const revokePrevious = !keepPrevious;
+  const base = { wallet_address: key.address, chain_id: chainId(key) };
+  const challengeResult = await httpJson(
+    "POST",
+    `${config.broker}/api/shared/siwa/pq/rotate-challenge`,
+    JSON.stringify({
+      ...base,
+      current_pq_key_id: current.pq_key_id,
+      algorithm: PQ_ALGORITHM,
+      new_public_key: newPubB64,
+      revoke_previous: revokePrevious,
+    }),
+  );
+  if (challengeResult.status !== 200 || challengeResult.body?.code !== "pq_rotate_challenge_issued") {
+    return printResponse(challengeResult);
+  }
+  const challenge = challengeResult.body.data;
+  if (challenge.newPqKeyId !== expectedNewId) {
+    throw new SiwaError("server returned a mismatched newPqKeyId for our ML-DSA-65 public key");
+  }
+  const message = challenge.message;
+  const newPrefix = challenge.newPqSigningPrefix ?? "siwa-v3-rotate-new\n";
+  const curPrefix = challenge.currentPqSigningPrefix ?? "siwa-v3-rotate-current\n";
+  const newSig = await mldsa65Sign(newSeed, Buffer.from(newPrefix + message, "utf8"));
+  const curSig = await mldsa65Sign(currentSeed, Buffer.from(curPrefix + message, "utf8"));
+  const proof = {
+    ...base,
+    current_pq_key_id: current.pq_key_id,
+    new_pq_key_id: challenge.newPqKeyId,
+    revoke_previous: revokePrevious,
+    nonce: challenge.nonce,
+    message,
+    current_pq_signature: curSig.toString("base64"),
+    new_pq_signature: newSig.toString("base64"),
+  };
+  if (challenge.eccRequired !== false) {
+    proof.ecc_signature = await signText(key, message);
+  }
+  const rotResult = await httpJson("POST", `${config.broker}/api/shared/siwa/pq/rotate`, JSON.stringify(proof), {
+    "x-agent-signer": signerName(key),
+  });
+  if (rotResult.status === 200 && rotResult.body?.code === "pq_credential_rotated") {
+    const data = rotResult.body.data;
+    saveJson(pqKeyPath(config), {
+      subject: data.subject,
+      wallet_address: key.address,
+      chain_id: chainId(key),
+      algorithm: PQ_ALGORITHM,
+      pq_key_id: data.newPqKeyId,
+      policy: data.policy,
+      seed_b64: newSeed.toString("base64"),
+      public_key_b64: newPubB64,
+      enrolled_at: data.enrolledAt,
+    });
+  }
+  return printResponse(rotResult);
+}
+
+async function pqRevoke(config, args) {
+  const revokeKeyId = required(takeOption(args, "--pq-key-id"), "pq-revoke --pq-key-id ID");
+  if (args.length > 0) throw new SiwaError(`unknown argument ${args[0]}`);
+  const key = requireKey(config);
+  const authorizer = loadPqKey(config, key);
+  if (!authorizer) throw new SiwaError(`no local post-quantum key at ${pqKeyPath(config)}; run pq-enroll first`);
+  const authSeed = Buffer.from(authorizer.seed_b64, "base64");
+  const base = { wallet_address: key.address, chain_id: chainId(key) };
+  const challengeResult = await httpJson(
+    "POST",
+    `${config.broker}/api/shared/siwa/pq/revoke-challenge`,
+    JSON.stringify({
+      ...base,
+      revoke_pq_key_id: revokeKeyId,
+      authorizing_pq_key_id: authorizer.pq_key_id,
+    }),
+  );
+  if (challengeResult.status !== 200 || challengeResult.body?.code !== "pq_revoke_challenge_issued") {
+    return printResponse(challengeResult);
+  }
+  const challenge = challengeResult.body.data;
+  const message = challenge.message;
+  const prefix = challenge.pqSigningPrefix ?? "siwa-v3-revoke\n";
+  const pqSig = await mldsa65Sign(authSeed, Buffer.from(prefix + message, "utf8"));
+  const proof = {
+    ...base,
+    revoke_pq_key_id: revokeKeyId,
+    authorizing_pq_key_id: authorizer.pq_key_id,
+    nonce: challenge.nonce,
+    message,
+    pq_signature: pqSig.toString("base64"),
+  };
+  if (challenge.eccRequired !== false) {
+    proof.ecc_signature = await signText(key, message);
+  }
+  return printResponse(
+    await httpJson("POST", `${config.broker}/api/shared/siwa/pq/revoke`, JSON.stringify(proof), {
+      "x-agent-signer": signerName(key),
+    }),
+  );
+}
+
+async function pqUpgrade(config, args) {
+  if (args.length > 0) throw new SiwaError(`unknown argument ${args[0]}`);
+  const key = requireKey(config);
+  const current = loadPqKey(config, key);
+  if (!current) throw new SiwaError(`no local post-quantum key at ${pqKeyPath(config)}; run pq-enroll first`);
+  const seed = Buffer.from(current.seed_b64, "base64");
+  const base = { wallet_address: key.address, chain_id: chainId(key) };
+  const challengeResult = await httpJson(
+    "POST",
+    `${config.broker}/api/shared/siwa/pq/policy-challenge`,
+    JSON.stringify({ ...base, pq_key_id: current.pq_key_id, target_policy: "pq_only" }),
+  );
+  if (challengeResult.status !== 200 || challengeResult.body?.code !== "pq_policy_challenge_issued") {
+    return printResponse(challengeResult);
+  }
+  const challenge = challengeResult.body.data;
+  const message = challenge.message;
+  const prefix = challenge.pqSigningPrefix ?? "siwa-v3-policy\n";
+  const pqSig = await mldsa65Sign(seed, Buffer.from(prefix + message, "utf8"));
+  const proof = {
+    ...base,
+    pq_key_id: current.pq_key_id,
+    target_policy: "pq_only",
+    nonce: challenge.nonce,
+    message,
+    pq_signature: pqSig.toString("base64"),
+    ecc_signature: await signText(key, message),
+  };
+  const upResult = await httpJson("POST", `${config.broker}/api/shared/siwa/pq/policy`, JSON.stringify(proof), {
+    "x-agent-signer": signerName(key),
+  });
+  if (upResult.status === 200 && upResult.body?.code === "pq_policy_updated") {
+    saveJson(pqKeyPath(config), { ...current, policy: "pq_only" });
+  }
+  return printResponse(upResult);
+}
+
 async function main(argv) {
   const [command, ...args] = argv;
   // Help anywhere on the line shows the help screen and runs nothing.
@@ -2408,6 +2576,14 @@ async function main(argv) {
       return acceptWorldId(config, args);
     case "pq-enroll":
       return pqEnroll(config, args);
+    case "pq-status":
+      return pqStatus(config, args);
+    case "pq-rotate":
+      return pqRotate(config, args);
+    case "pq-revoke":
+      return pqRevoke(config, args);
+    case "pq-upgrade":
+      return pqUpgrade(config, args);
     case "headers": {
       const request = parseRequestArgs(args);
       const key = requireKey(config);

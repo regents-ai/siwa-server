@@ -80,8 +80,8 @@ defmodule SiwaServer.Siwa.HttpVerifier do
     Repo
   }
 
-  alias SiwaServer.Customers.Site
-  alias SiwaServer.Siwa.{ActivityStore, ReplayStore}
+  alias SiwaServer.Customers.{Site, SiteVerificationEvent}
+  alias SiwaServer.Siwa.{ActivityStore, ReadLease, ReplayStore}
 
   require Logger
 
@@ -89,6 +89,8 @@ defmodule SiwaServer.Siwa.HttpVerifier do
   # step now: a lost or unavailable connection, or an error such as a lock or
   # statement timeout.
   @database_faults [DBConnection.ConnectionError, Postgrex.Error]
+  @positive_int_regex ~r/^[1-9][0-9]*$/
+  @address_regex ~r/^0x[0-9a-fA-F]{40}$/
 
   @types %{
     method: :string,
@@ -148,22 +150,156 @@ defmodule SiwaServer.Siwa.HttpVerifier do
   """
   @spec verify_for_key(map(), String.t(), String.t() | nil) :: {:ok, map()} | refusal()
   def verify_for_key(params, key, audience) do
-    with {:ok, %{site: site, customer: customer}} <- site(key),
-         :ok <- site_allowance(site),
+    started_us = System.monotonic_time(:microsecond)
+
+    case site(key) do
+      {:ok, %{site: site, customer: customer}} ->
+        verify_for_resolved_site(params, site, customer, audience, started_us)
+
+      error ->
+        refusal(error)
+    end
+  end
+
+  defp verify_for_resolved_site(params, site, customer, audience, started_us) do
+    with :ok <- site_allowance(site),
          :ok <- same_audience(site, audience),
          :ok <- usable(site),
          {:ok, request} <- cast(params),
          {:ok, verified, replay} <- authenticate_once_used(request, site),
          {:ok, metadata} <- agent_metadata(verified.claims["sub"]),
          subject = subject(verified.claims),
+         :ok <- check_site_denylist(site, subject, metadata.book),
+         :ok <- check_site_policies(site, verified, metadata),
          {:ok, counted} <- use_up(site, customer, subject, replay) do
       emit_verify_mode(:keyed, site.audience)
+      record_site_event_ok(site, request, verified, subject, metadata, started_us)
 
       {:ok,
-       answer(request, verified, site.audience, counted, keyed_fields(subject, counted), metadata)}
+       answer(
+         request,
+         verified,
+         site.audience,
+         counted,
+         keyed_fields(subject, counted),
+         metadata,
+         site.id
+       )}
     else
-      error -> refusal(error)
+      error ->
+        refused = refusal(error)
+        record_site_event_refused(site, params, refused, started_us)
+        refused
     end
+  end
+
+  defp check_site_denylist(site, subject, book) do
+    human_id = if is_map(book), do: book["humanId"], else: nil
+
+    if Customers.blocked_agent?(site.id, subject, human_id) do
+      {:error, {403, "agent_blocked", "this agent is blocked by this site"}}
+    else
+      :ok
+    end
+  rescue
+    _error in @database_faults ->
+      {:error,
+       {503, "verification_unavailable",
+        "the check could not be completed just now; send the request again, signed fresh"}}
+  end
+
+  defp check_site_policies(site, verified, metadata) do
+    effective_policy = Map.get(verified, :effective_policy, :ecc_only)
+
+    cond do
+      site.require_pq_hybrid and effective_policy == :ecc_only ->
+        {:error,
+         {403, "site_policy_pq_required",
+          "this site requires a SIWA v3 ML-DSA-65 post-quantum hybrid signature"}}
+
+      site.require_agent_book and is_nil(metadata.book) ->
+        {:error,
+         {403, "site_policy_agent_book_required",
+          "this site requires World AgentBook human backing"}}
+
+      site.require_erc8004 and is_nil(metadata.registration) ->
+        {:error,
+         {403, "site_policy_erc8004_required",
+          "this site requires an active ERC-8004 agent registration"}}
+
+      true ->
+        :ok
+    end
+  end
+
+  defp record_site_event_ok(site, request, verified, subject, metadata, started_us) do
+    effective_policy = Map.get(verified, :effective_policy, :ecc_only)
+
+    SiteVerificationEvent.record(%{
+      site_id: site.id,
+      outcome: :verified,
+      http_status: 200,
+      error_code: nil,
+      method: request.method,
+      path: request.path,
+      authority: request.authority,
+      subject: subject,
+      effective_policy: Atom.to_string(effective_policy),
+      has_agent_book: not is_nil(metadata.book),
+      has_erc8004: not is_nil(metadata.registration),
+      latency_ms: elapsed_ms(started_us)
+    })
+  end
+
+  defp record_site_event_refused(site, params, {:error, error_tuple}, started_us) do
+    {status, code} =
+      case error_tuple do
+        {s, c, _msg} -> {s, c}
+        {s, c, _msg, _retry} -> {s, c}
+      end
+
+    SiteVerificationEvent.record(%{
+      site_id: site.id,
+      outcome: :refused,
+      http_status: status,
+      error_code: code,
+      method: event_field(params, "method", "UNKNOWN"),
+      path: event_field(params, "path", "/"),
+      authority: event_field(params, "authority", nil),
+      subject: event_subject_hint(params),
+      effective_policy: nil,
+      has_agent_book: false,
+      has_erc8004: false,
+      latency_ms: elapsed_ms(started_us)
+    })
+  end
+
+  defp event_field(params, key, default) when is_map(params) do
+    case Map.get(params, key) do
+      val when is_binary(val) and val != "" -> val
+      _other -> default
+    end
+  end
+
+  defp event_field(_params, _key, default), do: default
+
+  defp event_subject_hint(%{"headers" => headers}) when is_map(headers) do
+    lower = Map.new(headers, fn {k, v} -> {String.downcase(to_string(k)), v} end)
+    wallet = lower["x-agent-wallet-address"]
+    chain = lower["x-agent-chain-id"]
+
+    with true <- is_binary(wallet) and Regex.match?(@address_regex, wallet),
+         {:ok, chain_id} <- parse_positive_int(chain) do
+      "eip155:#{chain_id}:#{String.downcase(wallet)}"
+    else
+      _ -> nil
+    end
+  end
+
+  defp event_subject_hint(_params), do: nil
+
+  defp elapsed_ms(started_us) do
+    div(max(System.monotonic_time(:microsecond) - started_us, 0), 1_000)
   end
 
   @doc """
@@ -305,8 +441,6 @@ defmodule SiwaServer.Siwa.HttpVerifier do
     end
   end
 
-  @positive_int_regex ~r/^[1-9][0-9]*$/
-  @address_regex ~r/^0x[0-9a-fA-F]{40}$/
   @policy_ranks %{ecc_only: 0, hybrid_both: 1, pq_only: 2}
 
   defp authenticate(request, audience, origins, wallet_audiences, replay_store) do
@@ -492,24 +626,46 @@ defmodule SiwaServer.Siwa.HttpVerifier do
   end
 
   defp check_label_lifetime(sig_input, label, tolerance) do
-    case Regex.run(
-           ~r/(?:^|,\s*)#{label}=\([^)]+\)(?:;[^,]*)*;created=([0-9]+);expires=([0-9]+)/,
-           sig_input
-         ) do
-      [_, created_s, expires_s] ->
-        if String.to_integer(expires_s) - String.to_integer(created_s) <= tolerance,
-          do: :ok,
-          else: {:error, :request_lifetime_too_long}
-
-      _ ->
-        {:error, :invalid_signature_input}
+    with {:ok, params} <- signature_label_params(sig_input, label),
+         {:ok, created} <- parse_single_int_param(params, "created"),
+         {:ok, expires} <- parse_single_int_param(params, "expires") do
+      if expires - created <= tolerance,
+        do: :ok,
+        else: {:error, :request_lifetime_too_long}
+    else
+      _ -> {:error, :invalid_signature_input}
     end
   end
 
   defp check_sig1_key_id(sig_input, expected_key_id) do
-    case Regex.run(~r/(?:^|,\s*)sig1=\([^)]+\)[^,]*;keyid="([^"]+)"/, sig_input) do
-      [_, presented] when presented == expected_key_id -> :ok
+    with {:ok, params} <- signature_label_params(sig_input, "sig1"),
+         {:ok, presented} <- parse_single_string_param(params, "keyid"),
+         true <- presented == expected_key_id do
+      :ok
+    else
       _ -> {:error, :signature_key_id_mismatch}
+    end
+  end
+
+  # RFC 9421 allows signature parameters after `label=(...)` in any order.
+  defp signature_label_params(sig_input, label) when is_binary(sig_input) do
+    case Regex.run(~r/(?:^|,\s*)#{Regex.escape(label)}=\([^)]*\)(?<params>[^,]*)/, sig_input) do
+      [_, params] -> {:ok, params}
+      _ -> :error
+    end
+  end
+
+  defp parse_single_int_param(params, name) do
+    case Regex.scan(~r/;#{Regex.escape(name)}=([0-9]+)(?=;|$)/, params) do
+      [[_, value]] -> {:ok, String.to_integer(value)}
+      _ -> :error
+    end
+  end
+
+  defp parse_single_string_param(params, name) do
+    case Regex.scan(~r/;#{Regex.escape(name)}="([^"]+)"(?=;|$)/, params) do
+      [[_, value]] -> {:ok, value}
+      _ -> :error
     end
   end
 
@@ -683,7 +839,7 @@ defmodule SiwaServer.Siwa.HttpVerifier do
   # that step, so an accepted request without a kept key is a fault, not a
   # refusal.
   defp authenticate_once_used(request, site) do
-    authenticate_deferred(request, site.audience, site.origins, [site.audience])
+    authenticate_deferred(request, site.audience, Site.active_origins(site), [site.audience])
   end
 
   defp authenticate_deferred(request, audience, origins, wallet_audiences) do
@@ -765,10 +921,14 @@ defmodule SiwaServer.Siwa.HttpVerifier do
 
   # `counted` is the period a production site's agent was counted in, nil
   # otherwise; `fields` are added to the answer as they are.
-  defp answer(request, verified, audience, counted, fields, metadata) do
+  defp answer(request, verified, audience, counted, fields, metadata, site_id \\ nil) do
     claims = verified.claims
     effective_policy = Map.get(verified, :effective_policy, :ecc_only)
-    lease_expires_at = lease_expires_at(request, verified, counted)
+    lease_expires_at = lease_expires_at(request, verified, counted, site_id)
+
+    lease_tokens =
+      signed_lease_tokens(lease_expires_at, claims, verified, audience, site_id, metadata)
+
     record_activity(claims, audience, lease_expires_at)
 
     %{
@@ -797,6 +957,7 @@ defmodule SiwaServer.Siwa.HttpVerifier do
         }
         |> put_pq_key_id(Map.get(verified, :pq_key_id))
         |> put_lease(lease_expires_at)
+        |> Map.merge(lease_tokens)
         |> Map.merge(fields)
     }
   end
@@ -826,21 +987,56 @@ defmodule SiwaServer.Siwa.HttpVerifier do
       "usage" => %{"activeThisPeriod" => true, "newThisPeriod" => new?}
     }
 
-  # A site asks for a lease only on a request that reads (`Siwa.AgentAuthPlug`'s
-  # `read_only: true`). Only an ECC-only EOA signature gets one: the site checks
-  # it itself with no chain to ask. Post-quantum enrolled agents never receive
-  # an ECC-only lease so they cannot be downgraded locally. A lease never
-  # outlasts the receipt, nor the billing period its agent was counted in.
+  # A site asks for a lease only on a request that reads (`GET`/`HEAD`).
+  # Classical EOA ECC-only signatures always receive `leaseExpiresAt`. Keyed
+  # sites also receive verifier-signed read-lease JWS tokens (`leaseToken`, and
+  # optional `leaseTokenPq`) for PQ-enrolled and smart-wallet agents when
+  # `SIWA_CARD_KEYS` is configured, binding `effectivePolicy` and `pqKeyId` so a
+  # site never downgrades policy locally.
   defp lease_expires_at(
-         %{lease: true},
+         %{lease: true, method: method},
          %{verification_method: :eoa_recovery, effective_policy: :ecc_only} = verified,
-         counted
-       ) do
+         counted,
+         _site_id
+       )
+       when method in ["GET", "HEAD"] do
+    compute_lease_expiry(verified, counted)
+  end
+
+  defp lease_expires_at(%{lease: true, method: method}, verified, counted, site_id)
+       when method in ["GET", "HEAD"] and is_binary(site_id) do
+    if Config.card_keys() != [], do: compute_lease_expiry(verified, counted), else: nil
+  end
+
+  defp lease_expires_at(_request, _verified, _counted, _site_id), do: nil
+
+  defp compute_lease_expiry(verified, counted) do
     lease_ends = System.system_time(:millisecond) + Config.lease_seconds() * 1_000
     Enum.min([lease_ends, verified.claims["exp"] | period_end(counted)])
   end
 
-  defp lease_expires_at(_request, _verified, _counted), do: nil
+  defp signed_lease_tokens(nil, _claims, _verified, _audience, _site_id, _metadata), do: %{}
+
+  defp signed_lease_tokens(lease_expires_at, claims, verified, audience, site_id, metadata) do
+    now_s = System.system_time(:second)
+    exp_s = div(lease_expires_at, 1_000)
+
+    ReadLease.sign(%{
+      "iss" => SiwaServerWeb.Endpoint.url(),
+      "siteId" => site_id,
+      "aud" => audience,
+      "sub" => subject(claims),
+      "walletAddress" => claims["sub"],
+      "chainId" => claims["chain_id"],
+      "receiptJti" => claims["jti"],
+      "effectivePolicy" => Atom.to_string(Map.get(verified, :effective_policy, :ecc_only)),
+      "pqKeyId" => Map.get(verified, :pq_key_id),
+      "hasAgentBook" => not is_nil(metadata.book),
+      "hasErc8004" => not is_nil(metadata.registration),
+      "iat" => now_s,
+      "exp" => exp_s
+    })
+  end
 
   defp period_end(%{period: period}), do: [DateTime.to_unix(period.ends_at, :millisecond)]
   defp period_end(nil), do: []

@@ -121,8 +121,15 @@ defmodule SiwaServerWeb.Router do
 
   scope "/api/shared/siwa/pq", SiwaServerWeb do
     pipe_through :siwa_pq_enroll
+    get "/status", PqCredentialsController, :status
     post "/enroll-challenge", PqCredentialsController, :enroll_challenge
     post "/enroll", PqCredentialsController, :enroll
+    post "/rotate-challenge", PqCredentialsController, :rotate_challenge
+    post "/rotate", PqCredentialsController, :rotate
+    post "/revoke-challenge", PqCredentialsController, :revoke_challenge
+    post "/revoke", PqCredentialsController, :revoke
+    post "/policy-challenge", PqCredentialsController, :policy_challenge
+    post "/policy", PqCredentialsController, :upgrade_policy
   end
 
   scope "/", SiwaServerWeb do
@@ -151,6 +158,10 @@ defmodule SiwaServerWeb.Router do
     get "/sites/:id/keys", ControlController, :keys
     post "/sites/:id/keys", ControlController, :create_key
     delete "/sites/:id/keys/:key_id", ControlController, :revoke_key
+    get "/sites/:id/blocked-agents", ControlController, :blocked_agents
+    post "/sites/:id/blocked-agents", ControlController, :block_agent
+    delete "/sites/:id/blocked-agents/:block_id", ControlController, :unblock_agent
+    get "/sites/:id/events", ControlController, :site_events
   end
 
   scope "/api/control/v1/billing", SiwaServerWeb do

@@ -13,7 +13,7 @@ defmodule SiwaServerWeb.ControlController do
 
   alias SiwaServer.Billing.Price
   alias SiwaServer.{Config, Customers}
-  alias SiwaServer.Customers.SiteFile
+  alias SiwaServer.Customers.{Site, SiteFile}
 
   action_fallback SiwaServerWeb.FallbackController
 
@@ -123,6 +123,32 @@ defmodule SiwaServerWeb.ControlController do
          do: answer(conn, :ok, "site_key_revoked", key(revoked))
   end
 
+  def blocked_agents(conn, %{"id" => id}) do
+    with {:ok, blocked} <- Customers.list_blocked_agents(conn.assigns.did, id),
+         do:
+           answer(conn, :ok, "site_blocked_agents", %{
+             "blockedAgents" => Enum.map(blocked, &blocked_agent/1)
+           })
+  end
+
+  def block_agent(conn, %{"id" => id}) do
+    with {:ok, blocked} <- Customers.block_agent(conn.assigns.did, id, conn.body_params),
+         do: answer(conn, :created, "site_agent_blocked", blocked_agent(blocked))
+  end
+
+  def unblock_agent(conn, %{"id" => id, "block_id" => block_id}) do
+    with {:ok, removed} <- Customers.unblock_agent(conn.assigns.did, id, block_id),
+         do: answer(conn, :ok, "site_agent_unblocked", blocked_agent(removed))
+  end
+
+  def site_events(conn, %{"id" => id}) do
+    with {:ok, events} <- Customers.list_site_events(conn.assigns.did, id, conn.query_params),
+         do:
+           answer(conn, :ok, "site_events", %{
+             "events" => Enum.map(events, &site_event/1)
+           })
+  end
+
   defp answer(conn, status, code, data) do
     conn
     |> put_status(status)
@@ -150,8 +176,11 @@ defmodule SiwaServerWeb.ControlController do
       "periodStartsAt" => time(period.starts_at),
       "periodEndsAt" => time(period.ends_at),
       "activeAgents" => period.active_agents,
-      "includedAgents" => Price.included_agents(),
-      "feeCents" => period.active_agents |> Price.fee_cents() |> Decimal.to_string(:normal),
+      "includedAgents" => Price.included_agents(period.price_version),
+      "feeCents" =>
+        period.active_agents
+        |> Price.fee_cents(period.price_version)
+        |> Decimal.to_string(:normal),
       "capCents" => period.cap_cents,
       "maxAgents" => period.max_agents
     }
@@ -195,6 +224,11 @@ defmodule SiwaServerWeb.ControlController do
       "environment" => site.environment,
       "origins" => site.origins,
       "originProof" => origin_proof(site),
+      "policies" => %{
+        "requirePqHybrid" => site.require_pq_hybrid,
+        "requireAgentBook" => site.require_agent_book,
+        "requireErc8004" => site.require_erc8004
+      },
       "archivedAt" => time(site.archived_at),
       "createdAt" => time(site.inserted_at),
       "updatedAt" => time(site.updated_at)
@@ -202,7 +236,8 @@ defmodule SiwaServerWeb.ControlController do
   end
 
   # A sandbox site needs no proof, so it shows none. A production site shows its
-  # token, the address at each origin to publish it at, and its last check.
+  # token, the address at each origin to publish it at, per-origin verification
+  # state, and its last check.
   defp origin_proof(%{environment: :sandbox}), do: nil
 
   defp origin_proof(site) do
@@ -210,6 +245,9 @@ defmodule SiwaServerWeb.ControlController do
       "state" => site.origin_proof,
       "token" => site.origin_proof_token,
       "fileUrls" => Enum.map(site.origins, &SiteFile.url/1),
+      "verifiedOrigins" => Site.active_origins(site),
+      "pendingOrigins" => Site.pending_origins(site),
+      "results" => site.origin_proof_results || %{},
       "checkedAt" => time(site.origin_proof_checked_at),
       "verifiedAt" => time(site.origin_proof_verified_at),
       "failureReason" => site.origin_proof_failure,
@@ -223,6 +261,34 @@ defmodule SiwaServerWeb.ControlController do
       "prefix" => credential.prefix,
       "createdAt" => time(credential.inserted_at),
       "revokedAt" => time(credential.revoked_at)
+    }
+  end
+
+  defp blocked_agent(entry) do
+    %{
+      "id" => entry.id,
+      "kind" => entry.kind,
+      "value" => entry.value,
+      "reason" => entry.reason,
+      "createdAt" => time(entry.inserted_at)
+    }
+  end
+
+  defp site_event(event) do
+    %{
+      "id" => event.id,
+      "outcome" => event.outcome,
+      "httpStatus" => event.http_status,
+      "errorCode" => event.error_code,
+      "method" => event.method,
+      "path" => event.path,
+      "authority" => event.authority,
+      "subject" => event.subject,
+      "effectivePolicy" => event.effective_policy,
+      "hasAgentBook" => event.has_agent_book,
+      "hasErc8004" => event.has_erc8004,
+      "latencyMs" => event.latency_ms,
+      "recordedAt" => time(event.inserted_at)
     }
   end
 
