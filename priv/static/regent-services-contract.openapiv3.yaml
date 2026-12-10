@@ -1380,8 +1380,8 @@ paths:
       description: >-
         The cap is the most the customer pays in one billing period, in cents.
         It is set on the customer and on its current billing period together.
-        It is at least 9900 (the fee for the 1000 included agents) and never
-        below the fee the current period has already reached. While a period
+        It is at least 0 (0 cents hard-caps at the 500 free included agents) and
+        never below the fee the current period has already reached. While a period
         has a cap, it counts no more new agents than the cap pays for; agents
         already counted keep signing in.
       tags: [control]
@@ -3061,7 +3061,7 @@ components:
       description: The most the customer pays in one billing period, in cents, or null for no cap.
       oneOf:
         - type: integer
-          minimum: 9900
+          minimum: 0
           maximum: 2147483647
         - type: "null"
     Usage:
@@ -3084,14 +3084,14 @@ components:
               type: integer
               minimum: 0
             includedAgents:
-              description: Agents the base fee covers.
+              description: Free agents included each billing period.
               type: integer
-              enum: [1000]
+              enum: [500]
             feeCents:
               description: >-
                 The fee this period so far, in cents with one decimal place, as a
-                string so it stays exact: 99 dollars for up to 1000 agents, then
-                9.9 cents for each agent after.
+                string so it stays exact: $0 for up to 500 agents, then 4.9 cents
+                ($0.049) for each agent after.
               type: string
               pattern: "^[0-9]+\\.[0-9]$"
             capCents:
@@ -3100,7 +3100,7 @@ components:
               description: The most agents the period's cap pays for, or null with no cap.
               oneOf:
                 - type: integer
-                  minimum: 1000
+                  minimum: 500
                 - type: "null"
         - type: "null"
     CapRequest:

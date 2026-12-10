@@ -6,8 +6,8 @@ defmodule SiwaServer.Billing.StripeSetup do
 
   The meter keeps each customer's last reported value (`last`): the count of
   agents so far this period (`SiwaServer.Billing.ReportWorker`). The price is
-  monthly, metered on that meter and graduated: $99 covers the first 1,000
-  agents and each agent after adds 9.9 cents, Price v1
+  monthly, metered on that meter and graduated: the first 500 agents are free
+  ($0) and each agent after adds 4.9 cents ($0.049), Price v2
   (`SiwaServer.Billing.Price`).
 
   A meter or price found with the right name but different terms is reported,
@@ -17,8 +17,8 @@ defmodule SiwaServer.Billing.StripeSetup do
   alias SiwaServer.Billing.Stripe
 
   @event_name "siwa_active_agents"
-  @lookup_key "siwa_active_agents_monthly_v1"
-  @tiers [{1_000, 9_900, "0"}, {nil, nil, "9.9"}]
+  @lookup_key "siwa_active_agents_monthly_v2"
+  @tiers [{500, 0, "0"}, {nil, 0, "4.9"}]
 
   @type setup :: %{
           meter_id: String.t(),
@@ -85,12 +85,12 @@ defmodule SiwaServer.Billing.StripeSetup do
     Stripe.call(:post, "/v1/prices", %{
       currency: "usd",
       lookup_key: @lookup_key,
-      nickname: "SIWA active agents, monthly",
+      nickname: "SIWA active agents, monthly (v2)",
       billing_scheme: "tiered",
       tiers_mode: "graduated",
       tiers: [
-        %{up_to: 1_000, flat_amount: 9_900, unit_amount: 0},
-        %{up_to: "inf", unit_amount_decimal: "9.9"}
+        %{up_to: 500, unit_amount: 0},
+        %{up_to: "inf", unit_amount_decimal: "4.9"}
       ],
       recurring: %{interval: "month", usage_type: "metered", meter: meter_id},
       product_data: %{name: "SIWA agents"}
@@ -103,7 +103,10 @@ defmodule SiwaServer.Billing.StripeSetup do
       tiers_mode: price["tiers_mode"],
       recurring: Map.take(price["recurring"] || %{}, ~w(interval usage_type meter)),
       tiers:
-        Enum.map(price["tiers"], &{&1["up_to"], &1["flat_amount"], &1["unit_amount_decimal"]})
+        Enum.map(
+          price["tiers"],
+          &{&1["up_to"], &1["flat_amount"] || 0, &1["unit_amount_decimal"]}
+        )
     }
 
     expected = %{
@@ -116,7 +119,7 @@ defmodule SiwaServer.Billing.StripeSetup do
     if terms == expected,
       do: {:ok, price},
       else:
-        {:error, {:different_terms, "price #{price["id"]} is not Price v1 on meter #{meter_id}"}}
+        {:error, {:different_terms, "price #{price["id"]} is not Price v2 on meter #{meter_id}"}}
   end
 
   # Every object a list route has, a page of 100 at a time.

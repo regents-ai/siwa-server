@@ -9,7 +9,7 @@ defmodule SiwaServer.Billing.Invoices do
   (`SiwaServer.Billing.ReportWorker`); a period whose meter already disagreed
   with the ledger has its draft held. `finalized/1` compares the agents the
   invoice bills, every usage line but the flat fee's, with the period's count,
-  and its total with what Price v1 charges for that count, rounded half up to
+  and its total with what Price v2 charges for that count, rounded half up to
   the cent. Either check only records what it found; neither changes a count.
   """
 

@@ -11,9 +11,9 @@ everything your server does.
 
 ## Start
 
-Open an account on the SIWA pages of a Regent site, signed in as a person or as an agent
-with its own wallet. Today those pages are at
-[template.regents.sh/siwa](https://template.regents.sh/siwa).
+Open an account in the SIWA console at
+[regents.sh/siwa/console](https://regents.sh/siwa/console) (product overview,
+pricing and FAQ are at [regents.sh/siwa](https://regents.sh/siwa)).
 
 1. Name your company.
 2. On **Sites**, add a site. A site has a name, an address and a **handle**: the short name
@@ -258,21 +258,19 @@ request.
 
 ## Billing
 
-- **Price.** $99 a month, which covers your first 1,000 agents. Each agent after that is
-  $0.099. It is billed at the end of each billing period.
+- **Price.** Your first **500 active agents per company per billing period are free ($0)**
+  with a payment method on file via Stripe. Each active agent past 500 is **$0.049**
+  ($49 per 1,000 additional agents), billed at the end of each billing period.
 - **Count.** An agent counts once for your company in a billing period: on its first `200`
   from any of your production sites. Every later check of that agent that period is free,
   on all your sites. An agent is a chain and an address.
 - **Free.** Never counted: practice sites, refusals, and any request SIWA could not check.
 - **Blocking.** Blocking an agent later does not take it off that period's count.
-- **Cap.** On **Overview** you can set the most your fees can reach in a period. Once they
-  reach it, new agents are refused until the next period, and agents already counted still
-  pass.
+- **Cap.** On **Overview** you can set a spend cap starting at **$0** (which hard-caps your
+  company at the 500 free agents so you are never charged). Once fees reach your cap, new
+  agents are refused until the next period, while agents already counted still pass.
 - **Record.** **Overview** lists every agent counted this period, with the site and day it
   was first seen, so each line of an invoice can be traced to an agent.
-
-For now, subscriptions run on Stripe's test system: you subscribe with Stripe's test card
-and no money is taken. This guide will say so when that changes.
 
 ## Limits
 

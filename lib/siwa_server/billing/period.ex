@@ -35,7 +35,7 @@ defmodule SiwaServer.Billing.Period do
     field :cap_cents, :integer
     field :max_agents, :integer
     field :active_agents, :integer, default: 0
-    field :price_version, :string, default: "v1"
+    field :price_version, :string, default: "v2"
     field :reported_agents, :integer, default: 0
     field :reported_at, :utc_datetime_usec
     field :final_reported_at, :utc_datetime_usec

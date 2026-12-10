@@ -170,6 +170,17 @@ now_s = DateTime.utc_now()
 assert.(DateTime.compare(caught_up.starts_at, now_s) != :gt, "Caught-up period must start <= now")
 assert.(DateTime.compare(caught_up.ends_at, now_s) == :gt, "Caught-up period must end > now")
 
+# Price v2: 500 free active agents/mo, $0.049/agent above, $0 min spend cap
+assert.(SiwaServer.Billing.Price.included_agents() == 500, "Price v2 includes 500 free agents")
+assert.(SiwaServer.Billing.Price.min_cap_cents() == 0, "Price v2 min cap is $0")
+assert.(Decimal.equal?(SiwaServer.Billing.Price.fee_cents(500), Decimal.new("0.0")), "500 agents = $0")
+assert.(Decimal.equal?(SiwaServer.Billing.Price.fee_cents(501), Decimal.new("4.9")), "501 agents = 4.9 cents")
+assert.(Decimal.equal?(SiwaServer.Billing.Price.fee_cents(1_500), Decimal.new("4900.0")), "1500 agents = $49.00")
+assert.(SiwaServer.Billing.Price.max_agents(0) == 500, "$0 cap allows 500 free agents")
+assert.(SiwaServer.Billing.Price.max_agents(4_900) == 1_500, "$49 cap allows 1,500 agents")
+{:ok, {capped_cust, capped_period}} = Billing.set_cap(paid_cust, %{"capCents" => 0})
+assert.(capped_cust.cap_cents == 0 and capped_period.max_agents == 500, "$0 cap persists in DB")
+
 # Multi-price matching (Config.stripe_accepted_price_ids! + Subscription.select_period_bounds/2)
 assert.(
   ["price_live", "price_test"] == Config.stripe_accepted_price_ids!("price_live", "price_test,price_live"),

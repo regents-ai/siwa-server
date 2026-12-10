@@ -1,23 +1,24 @@
 defmodule SiwaServer.Billing.Price do
   @moduledoc """
-  Price v1: $99 a period covers the first 1,000 agents, and each agent past
-  them adds $0.099. Worked in tenths of a cent, so every figure is exact:
-  a fee is `99_000 + max(0, agents - 1_000) * 99` tenths.
+  Price v2: the first 500 active agents per billing period are free ($0), and
+  each agent past 500 adds $0.049 (4.9 cents). Worked in tenths of a cent, so
+  every figure is exact: a fee is `max(0, agents - 500) * 49` tenths.
 
-  A cap is in whole cents and at least the minimum, $99 (9,900 cents). The
-  most agents a cap pays for is the largest count whose fee is at most it.
+  A cap is in whole cents and at least $0 (0 cents, which hard-caps a company
+  at the 500 free agents). The most agents a cap pays for is the largest count
+  whose fee is at most it.
   """
 
-  @included_agents 1_000
-  @base_tenths 99_000
-  @agent_tenths 99
+  @included_agents 500
+  @base_tenths 0
+  @agent_tenths 49
 
-  @doc "The agents the minimum fee covers."
+  @doc "The agents the free tier covers each period."
   @spec included_agents() :: pos_integer()
   def included_agents, do: @included_agents
 
-  @doc "The smallest cap, in cents: the minimum fee."
-  @spec min_cap_cents() :: pos_integer()
+  @doc "The smallest cap, in cents: $0 (hard-capped at the free tier)."
+  @spec min_cap_cents() :: non_neg_integer()
   def min_cap_cents, do: div(@base_tenths, 10)
 
   @doc "The fee for `agents` counted in a period, in cents with one decimal place."
@@ -26,15 +27,17 @@ defmodule SiwaServer.Billing.Price do
     do: Decimal.new(1, fee_tenths(agents), -1)
 
   @doc "Whether `agents` cost at most `cap_cents`."
-  @spec within?(non_neg_integer(), pos_integer()) :: boolean()
+  @spec within?(non_neg_integer(), non_neg_integer()) :: boolean()
   def within?(agents, cap_cents), do: fee_tenths(agents) <= cap_cents * 10
 
   @doc "The most agents `cap_cents` pays for; nil for no cap."
-  @spec max_agents(pos_integer() | nil) :: pos_integer() | nil
+  @spec max_agents(non_neg_integer() | nil) :: pos_integer() | nil
   def max_agents(nil), do: nil
 
   def max_agents(cap_cents) when is_integer(cap_cents) do
-    if cap_cents < min_cap_cents(), do: raise(ArgumentError, "a cap is at least 9900 cents")
+    if cap_cents < min_cap_cents(),
+      do: raise(ArgumentError, "a cap is at least #{min_cap_cents()} cents")
+
     @included_agents + div(cap_cents * 10 - @base_tenths, @agent_tenths)
   end
 
