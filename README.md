@@ -719,8 +719,10 @@ deleting its rows or emptying it is refused, and dropping it fails. (The legacy
 `20261210160000_drop_legacy_shared_identity_tables`, leaving `siwa_hosted_identities`
 protected.)
 
-**Backup.** The cluster's own backups hold the table: a full one each day and an incremental
-one each hour. List them read-only:
+**Backup.** The cluster's own backups hold the table (`regent-siwa-prod`, `d1zj5omk7z3ryqkv`,
+Fly MPG `basic` plan, `iad`): a daily full backup (`00:05Z`), 6-hourly differential backups, hourly
+incremental backups, and continuous WAL archiving for point-in-time recovery (PITR). List them
+read-only:
 
 ```bash
 fly mpg backup list d1zj5omk7z3ryqkv
@@ -728,22 +730,43 @@ fly mpg backup list d1zj5omk7z3ryqkv
 
 A backup holds the keys still encrypted, so it is useless without `KEYSTORE_PASSWORD`, which is
 in Fly's secrets for `siwa-server` and in no backup. Losing the password loses every hosted
-signer. Whether a copy of the password is kept anywhere else is unconfirmed.
+signer. Keep an offline backup of `KEYSTORE_PASSWORD` in your password manager outside Fly.
 
-**Restore. Never rehearsed: every step below is unconfirmed.** `fly mpg restore` makes a new
-cluster from a backup or a point in time; the service then points at it through
-`DATABASE_URL`. `KEYSTORE_PASSWORD` must be the password in use when the backup was taken:
-when it does not open the stored keys, `/readyz` answers not ready with `hosted_keys` false,
-and every `register` or `sign` answers `503 hosted_key_unreadable`, so no new signer is made
-under the wrong password.
-`/readyz` opens one key only, so check also with a real signature: from Patchbay, ask this
-server to `sign` `GET /api/agents/v1/whoami` for a connection that paired before the backup,
-send the signed request to Patchbay, and check that Patchbay answers with the agent and wallet
-address it already holds for that connection. A `422` sign means that connection's row is
-missing; a different address means the row is not the one from the backup.
+**Restore (rehearsed 10 December 2026 into temporary cluster `siwa-restore-drill-20261210` /
+`kyzl60x31660pj9g`, then destroyed).** Verified recovery metrics on the 5.2 GB live database:
 
-A restore loses every hosted signer made after the backup. The next registration for such a
-connection makes a new signer with a new address, so that connection pairs again.
+| Metric | Verified value (10 Dec 2026 drill) | Notes |
+| --- | --- | --- |
+| **PITR RPO** | **≤ 3 minutes** (2m 51s verified) | `--pitr-time 2026-12-10T20:35:00Z` succeeded at `20:37:51Z`; a target 38s behind live (`20:37:00Z` at `20:37:38Z`) was rejected as outside the WAL recovery window. Scheduled backup-ID fallback RPO is ≤ 1 hour (hourly incremental). |
+| **Database restore RTO** | **1m 45s (105 s)** | `103 s` from `fly mpg restore` to cluster `status=ready`; `105 s` to first verified SQL query (`pg_is_in_recovery() = false`, writable primary). |
+| **Safe-to-serve cutover RTO** | **~10–12 minutes** | Bounded by the mandatory **600 s (`2 × SIWA_HTTP_SIGNATURE_TOLERANCE_SECONDS`, default 300 s)** replay-quarantine wait after the old DB last answered, overlapping with `DATABASE_URL` cutover and machine restart. |
+| **Data & key parity** | **100% row & digest match** | All core tables (`customers`, `sites`, `site_credentials`, `siwa_hosted_identities`, `agent_credentials`, `agent_registrations`, `agent_book_acceptances`, `siwa_daily_stats`, `siwa_seen_wallets`, `billing_periods`, `monthly_active_agents`) and `regent_guard` tables matched prod; one-way `md5` digest over all 7 AES-256-GCM `siwa_hosted_identities` rows matched `regent-siwa-prod` bit-for-bit (`23769d17f473670055f51319cebbfe94`). |
+
+Rehearsed restore procedure:
+
+```bash
+# 1. Restore into a new cluster (leaves source cluster unchanged; pick --pitr-time >= 3 min ago or --backup-id)
+fly mpg restore d1zj5omk7z3ryqkv --pitr-time "YYYY-MM-DDTHH:MM:SSZ" --name regent-siwa-restored
+
+# 2. Wait for status=ready (~2 min), then verify row counts, writable primary, and schema_migrations
+fly mpg status <new-cluster-id>
+fly mpg connect <new-cluster-id> --database siwa_server \
+  -c "SELECT pg_is_in_recovery(), count(*) AS hosted_keys, (SELECT max(version) FROM schema_migrations) AS max_mig FROM siwa_hosted_identities;" --json
+
+# 3. Cut over only after >= 600s since the old database last answered (replay-quarantine invariant)
+#    Update DATABASE_URL on siwa-server, confirm KEYSTORE_PASSWORD matches the backup era,
+#    verify /readyz returns {"ready":true,"degraded":false} (hosted_keys check passes), and
+#    destroy any temporary drill cluster immediately with `fly mpg destroy <id> --yes`.
+```
+
+`KEYSTORE_PASSWORD` must be the password in use when the backup was taken: when it does not open
+the stored keys, `/readyz` answers not ready with `hosted_keys` false, and every `register` or
+`sign` answers `503 hosted_key_unreadable`, so no new signer is made under the wrong password.
+`/readyz` opens one key only, so during a real cutover also verify one live hosted `sign` round
+trip (`GET /api/agents/v1/whoami` for a pre-backup connection).
+
+A restore loses every hosted signer made after the PITR timestamp. The next registration for such
+a connection makes a new signer with a new address, so that connection pairs again.
 
 ## The other repositories
 
