@@ -382,7 +382,12 @@ PY
       git add fly.toml
       git commit -m "Switch Stripe billing to live Price v1"
       git push origin main
-      ./scripts/deploy.sh
+      DEPLOY_SHA=$(git rev-parse HEAD)
+      DEPLOY_WT=$(mktemp -d /tmp/siwa-server-deploy-XXXXXX)
+      git worktree add --detach "$DEPLOY_WT" "$DEPLOY_SHA"
+      (cd "$DEPLOY_WT" && ./scripts/deploy.sh)
+      git worktree remove --force "$DEPLOY_WT" >/dev/null 2>&1 || true
+      git worktree prune >/dev/null 2>&1 || true
     else
       SKIPPED+=("Commit fly.toml, push to origin/main, and run ./scripts/deploy.sh")
     fi

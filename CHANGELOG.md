@@ -5,11 +5,11 @@ a release moves those lines under its date. Which version and commit each releas
 
 ## Unreleased
 
-## 10 December 2026, Keyed verification cutover, legacy table retirement, and Stripe live cutover prep
+## 10 December 2026, Keyed verification cutover, legacy table retirement, and Stripe live billing
 
+- **Stripe live-mode billing activated (`v131`).** Cut over `siwa-server` from Stripe test mode to live mode (`STRIPE_PRICE_ID=price_1UlBwjRo8Z6It8bYrn2yQC3D`, meter `siwa_active_agents`, restricted live API key and live webhook secret staged on Fly) after converting `Regent Demo` (`demo.regents.sh`) to `:internal` and detaching test-mode Stripe IDs on `Regents-Test`; added `SiwaServer.Customers.convert_customer_to_internal!/1` and `scripts/stripe-live-cutover.sh`.
 - **Keyed verification enforced across all audiences (`v130`, `elixir-utils a94ab90`).** Added optional `:server_key` Bearer header support to `Siwa.AgentAuthPlug.BrokerClient` and `SIWA_SERVER_KEY` fallback + site-refusal `503` masking to `RegentAgents.Broker`/`RegentAgents.Refusal`, `RegentsWeb.Patchbay.Plugs.WalletAuthor`, and `regents-mobile-server`'s `siwaHttpVerifier.ts`; provisioned internal unbilled sites (`SiwaServer.Customers.provision_internal_sites!/0`, `issue_internal_site_key!/1`) and rolled out `SIWA_SERVER_KEY` to `regents-sh-web`, `template-regents-sh`, `chainagent-ai`, and `regents-mobile-server`; set `SIWA_ALLOW_KEYLESS_VERIFY = "false"` in `fly.toml` so keyless `/api/shared/siwa/http-verify` requests return `401 site_key_required`.
 - **Legacy `shared_identity_*` tables retired (`v129`).** After confirming 0 rows across all three unused `shared_identity_*` tables and verified Fly MPG backups, shipped `20261210160000_drop_legacy_shared_identity_tables.exs` to lift `regent_guard` protection ONLY on `public.shared_identity_records` (leaving `siwa_hosted_identities` and `siwa_request_replays` fully locked) and drop `shared_identity_siwa_nonces`, `shared_identity_registration_intents`, and `shared_identity_records`.
-- **Stripe live-mode cutover prep (`v129`–`v130`).** Added `SiwaServer.Customers.convert_customer_to_internal!/1`, converted `Regent Demo` (`demo.regents.sh`) to `:internal` and detached test-mode Stripe IDs on `Regents-Test`, and added the interactive bash cutover wizard (`scripts/stripe-live-cutover.sh`).
 
 ## 10 December 2026, SIWA v3 post-quantum hybrid signing, clients 3.0, and dual AKP JWKS
 
