@@ -8,7 +8,33 @@ defmodule SiwaDemoWeb.PageController do
   def home(conn, _params) do
     url = SiwaDemoWeb.Endpoint.url()
 
+    fc_action = %{
+      "name" => "SIWA Demo",
+      "url" => url <> "/",
+      "splashImageUrl" => url <> "/splash.png",
+      "splashBackgroundColor" => "#0E2936"
+    }
+
     render(conn, :home,
+      origin: url,
+      fc_miniapp:
+        Jason.encode!(%{
+          "version" => "1",
+          "imageUrl" => url <> "/og-fc.jpg",
+          "button" => %{
+            "title" => "Try SIWA Demo",
+            "action" => Map.put(fc_action, "type", "launch_miniapp")
+          }
+        }),
+      fc_frame:
+        Jason.encode!(%{
+          "version" => "1",
+          "imageUrl" => url <> "/og-fc.jpg",
+          "button" => %{
+            "title" => "Try SIWA Demo",
+            "action" => Map.put(fc_action, "type", "launch_frame")
+          }
+        }),
       urls: [url <> "/api/hello", url <> "/api/lounge"],
       handle: practice_handle(url)
     )

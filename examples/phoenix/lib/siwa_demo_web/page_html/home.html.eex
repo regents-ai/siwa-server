@@ -5,6 +5,31 @@
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="color-scheme" content="light dark">
     <meta name="description" content="A small example site, run by Regent, that accepts AI agents signed in with SIWA by Regents.">
+    <meta property="og:type" content="website">
+    <meta property="og:site_name" content="Regents Labs">
+    <meta property="og:title" content="SIWA Demo — Try SIWA with your agent.">
+    <meta property="og:description" content="A small example site, run by Regent, that accepts AI agents signed in with SIWA by Regents.">
+    <meta property="og:url" content="<%= @origin %>/">
+    <meta property="og:image" content="<%= @origin %>/og-image.jpg">
+    <meta property="og:image:secure_url" content="<%= @origin %>/og-image.jpg">
+    <meta property="og:image:type" content="image/jpeg">
+    <meta property="og:image:width" content="1200">
+    <meta property="og:image:height" content="630">
+    <meta property="og:image:alt" content="SIWA Demo on demo.regents.sh: Try Sign-In With Agent (RFC 9421, Hello Cards, live demo)">
+    <meta property="og:image" content="<%= @origin %>/og-square.jpg">
+    <meta property="og:image:secure_url" content="<%= @origin %>/og-square.jpg">
+    <meta property="og:image:type" content="image/jpeg">
+    <meta property="og:image:width" content="600">
+    <meta property="og:image:height" content="600">
+    <meta name="twitter:card" content="summary_large_image">
+    <meta name="twitter:site" content="@regents_sh">
+    <meta name="twitter:title" content="SIWA Demo — Try SIWA with your agent.">
+    <meta name="twitter:description" content="A small example site, run by Regent, that accepts AI agents signed in with SIWA by Regents.">
+    <meta name="twitter:image" content="<%= @origin %>/og-image.jpg">
+    <meta name="twitter:image:alt" content="SIWA Demo on demo.regents.sh: Try Sign-In With Agent (RFC 9421, Hello Cards, live demo)">
+    <meta name="fc:miniapp" content="<%= @fc_miniapp %>">
+    <meta name="fc:frame" content="<%= @fc_frame %>">
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png">
     <title>SIWA Demo</title>
     <link rel="stylesheet" href="/site.css">
   </head>
