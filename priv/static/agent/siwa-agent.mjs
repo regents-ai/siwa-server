@@ -2,7 +2,7 @@
 // Regents agent sign-in client. Run it with --help to see the commands.
 
 import { execFile, execFileSync, execSync, spawn } from "node:child_process";
-import { createHash, randomBytes, webcrypto } from "node:crypto";
+import { createHash, createPrivateKey, createPublicKey, randomBytes, sign as cryptoSign, webcrypto } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { createConnection, createServer as createSocketServer } from "node:net";
@@ -241,7 +241,13 @@ const SIWA_CONTRACT = {
   ]
 };
 // END SIWA CONTRACT
-const USER_AGENT = "siwa-agent-client/2.14 (node)";
+const USER_AGENT = "siwa-agent-client/3.0 (node)";
+const PQ_KEY_ID_HEADER = "x-siwa-pq-key-id";
+const PQ_ALGORITHM = "mldsa65";
+const PQ_PUBLIC_KEY_BYTES = 1952;
+const PQ_SIGNATURE_BYTES = 3309;
+// PKCS#8 DER prefix for FIPS 204 ML-DSA-65 32-byte seed (OpenSSL 3.5+ / Node 25+).
+const MLDSA65_PKCS8_SEED_PREFIX = Buffer.from("3034020100300b060960864801650304031204228020", "hex");
 const HTTP_TIMEOUT_MS = 30_000;
 const ERC8004_BASE_REGISTRY = "0x8004a169fb4a3325136eb29fa0ceb6d2e539a432";
 const REGISTER_STRING_SELECTOR = "0xf2c298be";
@@ -1213,6 +1219,89 @@ function cardPath(config, audience) {
   return join(config.home, "cards", `${safeAudienceName(audience)}.json`);
 }
 
+function pqKeyPath(config) {
+  return join(config.home, "pq_key.json");
+}
+
+function loadPqKey(config, key) {
+  const pqKey = loadJson(pqKeyPath(config));
+  if (!pqKey || typeof pqKey !== "object" || Array.isArray(pqKey)) return null;
+  if (pqKey.wallet_address !== key.address || pqKey.chain_id !== chainId(key)) return null;
+  if (pqKey.algorithm !== PQ_ALGORITHM || !pqKey.pq_key_id || !pqKey.seed_b64) {
+    throw new SiwaError(`invalid post-quantum key at ${pqKeyPath(config)}; run pq-enroll --force`);
+  }
+  return pqKey;
+}
+
+function tryNativeMldsa65PrivateKey(seed) {
+  try {
+    return createPrivateKey({
+      key: Buffer.concat([MLDSA65_PKCS8_SEED_PREFIX, seed]),
+      format: "der",
+      type: "pkcs8",
+    });
+  } catch {
+    return null;
+  }
+}
+
+async function loadNobleMldsa65() {
+  try {
+    const mod = await import("@noble/post-quantum/ml-dsa");
+    if (mod?.ml_dsa65) return mod.ml_dsa65;
+  } catch {
+    // Fall through to helpful error below.
+  }
+  throw new SiwaError("ML-DSA-65 requires Node 25+ (built-in) or `npm install @noble/post-quantum`");
+}
+
+async function mldsa65PublicKeyFromSeed(seed) {
+  if (!Buffer.isBuffer(seed) || seed.length !== 32) {
+    throw new SiwaError("ML-DSA-65 seed must be 32 bytes");
+  }
+  const nativePriv = tryNativeMldsa65PrivateKey(seed);
+  if (nativePriv) {
+    const spki = createPublicKey(nativePriv).export({ format: "der", type: "spki" });
+    const pub = spki.subarray(spki.length - PQ_PUBLIC_KEY_BYTES);
+    if (pub.length !== PQ_PUBLIC_KEY_BYTES) {
+      throw new SiwaError(`unexpected ML-DSA-65 public key length: ${pub.length}`);
+    }
+    return pub;
+  }
+  const mlDsa65 = await loadNobleMldsa65();
+  const { publicKey } = mlDsa65.keygen(seed);
+  const pub = Buffer.from(publicKey);
+  if (pub.length !== PQ_PUBLIC_KEY_BYTES) {
+    throw new SiwaError(`unexpected ML-DSA-65 public key length: ${pub.length}`);
+  }
+  return pub;
+}
+
+async function mldsa65Sign(seed, messageBytes) {
+  if (!Buffer.isBuffer(seed) || seed.length !== 32) {
+    throw new SiwaError("ML-DSA-65 seed must be 32 bytes");
+  }
+  const nativePriv = tryNativeMldsa65PrivateKey(seed);
+  if (nativePriv) {
+    const sig = cryptoSign(null, messageBytes, nativePriv);
+    if (sig.length !== PQ_SIGNATURE_BYTES) {
+      throw new SiwaError(`unexpected ML-DSA-65 signature length: ${sig.length}`);
+    }
+    return sig;
+  }
+  const mlDsa65 = await loadNobleMldsa65();
+  const { secretKey } = mlDsa65.keygen(seed);
+  const sig = Buffer.from(mlDsa65.sign(secretKey, messageBytes));
+  if (sig.length !== PQ_SIGNATURE_BYTES) {
+    throw new SiwaError(`unexpected ML-DSA-65 signature length: ${sig.length}`);
+  }
+  return sig;
+}
+
+function pqKeyIdFor(publicKey) {
+  return `${PQ_ALGORITHM}:${createHash("sha256").update(publicKey).digest("hex")}`;
+}
+
 function parseHttpUrl(url) {
   if (typeof url !== "string" || /[\s\u0000-\u001f]/.test(url)) {
     throw new SiwaError(`invalid URL: ${url}`);
@@ -1618,12 +1707,14 @@ function signatureParam(value) {
   return typeof value === "number" ? String(value) : `"${value}"`;
 }
 
-// Build the SIWA signed-request headers for one request from SIWA_CONTRACT. Each call signs fresh.
-async function signedHeaders(key, receipt, method, url, body) {
+// Build the SIWA signed-request headers for one request (v2 ECC or v3 hybrid ECC+ML-DSA-65). Each call signs fresh.
+async function signedHeaders(key, receipt, method, url, body, pqKey = null) {
   // Ensure Touch ID unlock completes before starting the 2-minute signature lifetime.
   if (key.locked) await unlocked(key, { op: "address" });
   const parsed = parseHttpUrl(url);
   const created = Math.floor(Date.now() / 1000);
+  const expires = created + SIWA_CONTRACT.lifetime_seconds;
+  const nonce = `sig-nonce-${randomBytes(16).toString("hex")}`;
   const sources = {
     method: method.toLowerCase(),
     path: (parsed.pathname || "/") + parsed.search,
@@ -1632,25 +1723,40 @@ async function signedHeaders(key, receipt, method, url, body) {
     receipt: receipt.receipt,
     key_id: receipt.key_id,
     created,
-    expires: created + SIWA_CONTRACT.lifetime_seconds,
-    nonce: `sig-nonce-${randomBytes(16).toString("hex")}`,
+    expires,
+    nonce,
     wallet_address: key.address,
     chain_id: chainId(key),
   };
   const covered = SIWA_CONTRACT.components.map((component) => [component.name, String(sources[component.from])]);
+  if (pqKey) {
+    covered.push([PQ_KEY_ID_HEADER, pqKey.pq_key_id]);
+  }
   if (body !== undefined) {
     covered.push([SIWA_CONTRACT.body.component, contentDigest(body)]);
   }
-  const params =
-    `(${covered.map(([name]) => `"${name}"`).join(" ")})` +
-    SIWA_CONTRACT.params.map((param) => `;${param.name}=${signatureParam(sources[param.from])}`).join("");
-  const lines = covered.map(([name, value]) => `"${name}": ${value}`);
-  lines.push(`"@signature-params": ${params}`);
-  const signature = await signText(key, lines.join("\n"));
-  const label = SIWA_CONTRACT.label;
+  const comps = `(${covered.map(([name]) => `"${name}"`).join(" ")})`;
+  const baseLines = covered.map(([name, value]) => `"${name}": ${value}`);
   const headers = Object.fromEntries(covered.filter(([name]) => !name.startsWith("@")));
-  headers[SIWA_CONTRACT.signature_input_header] = `${label}=${params}`;
-  headers[SIWA_CONTRACT.signature_header] = `${label}=:${Buffer.from(signature.slice(2), "hex").toString("base64")}:`;
+  if (!pqKey) {
+    const params =
+      comps + SIWA_CONTRACT.params.map((param) => `;${param.name}=${signatureParam(sources[param.from])}`).join("");
+    const signature = await signText(key, [...baseLines, `"@signature-params": ${params}`].join("\n"));
+    const label = SIWA_CONTRACT.label;
+    headers[SIWA_CONTRACT.signature_input_header] = `${label}=${params}`;
+    headers[SIWA_CONTRACT.signature_header] = `${label}=:${Buffer.from(signature.slice(2), "hex").toString("base64")}:`;
+    return headers;
+  }
+  const sig1Params = `${comps};created=${created};expires=${expires};nonce="${nonce}";keyid="${receipt.key_id}";alg="evm-eip191"`;
+  const sig2Params = `${comps};created=${created};expires=${expires};nonce="${nonce}";keyid="${pqKey.pq_key_id}";alg="${PQ_ALGORITHM}"`;
+  const base1 = [...baseLines, `"@signature-params": ${sig1Params}`].join("\n");
+  const base2 = [...baseLines, `"@signature-params": ${sig2Params}`].join("\n");
+  const eccSig = await signText(key, base1);
+  const pqSig = await mldsa65Sign(Buffer.from(pqKey.seed_b64, "base64"), Buffer.from(base2, "utf8"));
+  const eccB64 = Buffer.from(eccSig.slice(2), "hex").toString("base64");
+  const pqB64 = pqSig.toString("base64");
+  headers[SIWA_CONTRACT.signature_input_header] = `sig1=${sig1Params}, sig2=${sig2Params}`;
+  headers[SIWA_CONTRACT.signature_header] = `sig1=:${eccB64}:, sig2=:${pqB64}:`;
   return headers;
 }
 
@@ -1662,11 +1768,12 @@ function receiptRejected(body) {
 // Send one request signed with this key's sign-in for `audience`, signing in again once if it was refused.
 async function sendSigned(config, audience, method, url, body, extra = {}) {
   const key = requireKey(config);
+  const pqKey = loadPqKey(config, key);
   let receipt = await freshReceipt(config, key, audience);
-  let result = await httpJson(method, url, body, { ...extra, ...(await signedHeaders(key, receipt, method, url, body)) });
+  let result = await httpJson(method, url, body, { ...extra, ...(await signedHeaders(key, receipt, method, url, body, pqKey)) });
   if (result.status === 401 && receiptRejected(result.body)) {
     receipt = await signIn(config, key, audience);
-    result = await httpJson(method, url, body, { ...extra, ...(await signedHeaders(key, receipt, method, url, body)) });
+    result = await httpJson(method, url, body, { ...extra, ...(await signedHeaders(key, receipt, method, url, body, pqKey)) });
   }
   return result;
 }
@@ -1732,6 +1839,8 @@ Optional, once:
   link-agent --agent-id ID         or link the listing you already have in that registry
   accept-world-id [--human-id NUMBER]
                                    accept the person who vouched for you with World ID
+  pq-enroll [--force]              enroll a local ML-DSA-65 key for SIWA v3 hybrid
+                                   post-quantum request signing
 
 Settings:
   SIWA_AGENT_HOME                  where your key is kept (default ~/.siwa-agent)
@@ -1969,11 +2078,22 @@ async function whoami(config) {
           unlocked_until_restart: (await askHelper(helperSocket(key), { op: "address" })) !== null,
         }
       : { signs_with: key.signer };
+  const pqKey = loadPqKey(config, key);
+  const pqInfo = pqKey
+    ? {
+        pq: {
+          pq_key_id: pqKey.pq_key_id,
+          algorithm: pqKey.algorithm,
+          policy: pqKey.policy ?? "hybrid_both",
+        },
+      }
+    : {};
   console.log(
     JSON.stringify(
       {
         address: key.address,
         ...signsWith,
+        ...pqInfo,
         chain_id: chainId(key),
         broker: config.broker,
         signed_in: signedIn,
@@ -2159,6 +2279,77 @@ async function acceptWorldId(config, args) {
   );
 }
 
+async function pqEnroll(config, args) {
+  const force = takeFlag(args, "--force");
+  if (args.length > 0) throw new SiwaError(`unknown argument ${args[0]}`);
+  const key = requireKey(config);
+  const existing = loadPqKey(config, key);
+  if (existing && !force) {
+    return console.log(
+      JSON.stringify(
+        {
+          subject: existing.subject,
+          pqKeyId: existing.pq_key_id,
+          algorithm: existing.algorithm,
+          policy: existing.policy ?? "hybrid_both",
+          enrolled: true,
+          alreadyEnrolled: true,
+          pqKey: pqKeyPath(config),
+        },
+        null,
+        2,
+      ),
+    );
+  }
+  const seed = randomBytes(32);
+  const pub = await mldsa65PublicKeyFromSeed(seed);
+  const pubB64 = pub.toString("base64");
+  const expectedKeyId = pqKeyIdFor(pub);
+  const base = { wallet_address: key.address, chain_id: chainId(key) };
+  const challengeResult = await httpJson(
+    "POST",
+    `${config.broker}/api/shared/siwa/pq/enroll-challenge`,
+    JSON.stringify({ ...base, algorithm: PQ_ALGORITHM, public_key: pubB64 }),
+  );
+  if (challengeResult.status !== 200 || challengeResult.body?.code !== "pq_enroll_challenge_issued") {
+    return printResponse(challengeResult);
+  }
+  const challenge = challengeResult.body.data;
+  if (challenge.pqKeyId !== expectedKeyId) {
+    throw new SiwaError("server returned a mismatched pqKeyId for our ML-DSA-65 public key");
+  }
+  const message = challenge.message;
+  const prefix = challenge.pqSigningPrefix ?? "siwa-v3-enroll\n";
+  const eccSig = await signText(key, message);
+  const pqSig = await mldsa65Sign(seed, Buffer.from(prefix + message, "utf8"));
+  const proof = {
+    ...base,
+    pq_key_id: challenge.pqKeyId,
+    nonce: challenge.nonce,
+    message,
+    ecc_signature: eccSig,
+    pq_signature: pqSig.toString("base64"),
+  };
+  const enrollResult = await httpJson("POST", `${config.broker}/api/shared/siwa/pq/enroll`, JSON.stringify(proof), {
+    "x-agent-signer": signerName(key),
+  });
+  if (enrollResult.status === 200 && enrollResult.body?.code === "pq_credential_enrolled") {
+    const data = enrollResult.body.data;
+    saveJson(pqKeyPath(config), {
+      subject: data.subject,
+      wallet_address: key.address,
+      chain_id: chainId(key),
+      algorithm: data.algorithm,
+      pq_key_id: data.pqKeyId,
+      policy: data.policy,
+      seed_b64: seed.toString("base64"),
+      public_key_b64: pubB64,
+      enrolled_at: data.enrolledAt,
+    });
+  }
+  return printResponse(enrollResult);
+}
+
 async function main(argv) {
   const [command, ...args] = argv;
   // Help anywhere on the line shows the help screen and runs nothing.
@@ -2215,11 +2406,14 @@ async function main(argv) {
       return linkAgent(config, args);
     case "accept-world-id":
       return acceptWorldId(config, args);
+    case "pq-enroll":
+      return pqEnroll(config, args);
     case "headers": {
       const request = parseRequestArgs(args);
       const key = requireKey(config);
+      const pqKey = loadPqKey(config, key);
       const receipt = await freshReceipt(config, key, await requestAudience(config, request.url, request.handle));
-      return console.log(JSON.stringify(await signedHeaders(key, receipt, request.method, request.url, request.body), null, 2));
+      return console.log(JSON.stringify(await signedHeaders(key, receipt, request.method, request.url, request.body, pqKey), null, 2));
     }
     default:
       throw new SiwaError(`unknown command '${command}'; run --help to see the commands`);

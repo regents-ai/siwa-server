@@ -160,6 +160,33 @@ defmodule SiwaServerWeb.Help do
     ]
   end
 
+  defp steps("algorithm_downgrade_refused", _context) do
+    [
+      "This wallet has enrolled a SIWA v3 post-quantum (ML-DSA-65) key, so classical-only ",
+      "requests are refused. Use the current client (`",
+      @client,
+      "`) with your enrolled `pq_key.json`, or enroll a new key with `pq-enroll --force`."
+    ]
+  end
+
+  defp steps(code, _context)
+       when code in ~w(pq_signature_required pq_signature_invalid pq_algorithm_unsupported ecc_policy_retired algorithm_deprecated_retired) do
+    [
+      "The post-quantum (ML-DSA-65) signature did not verify or did not match an enrolled key. ",
+      "Get the current client with `",
+      @client,
+      "` and make sure your `pq_key.json` matches this wallet, or enroll a new key with `pq-enroll --force`."
+    ]
+  end
+
+  defp steps("pq_key_already_enrolled", _context) do
+    "That ML-DSA-65 key is already enrolled. Use your existing `pq_key.json`, or run `pq-enroll --force` to enroll a new key."
+  end
+
+  defp steps(code, _context) when code in ~w(pq_challenge_not_found pq_challenge_expired) do
+    "Post-quantum enrollment challenges work once and last five minutes. Run `pq-enroll` again."
+  end
+
   defp steps("request_replayed", _context) do
     [
       "Another copy of that signed request already went through, so a change it carried ",

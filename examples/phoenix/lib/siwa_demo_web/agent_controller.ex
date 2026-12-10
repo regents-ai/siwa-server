@@ -19,16 +19,22 @@ defmodule SiwaDemoWeb.AgentController do
     agent = conn.assigns.agent
     usage = agent["usage"]
 
-    answer = %{
-      caller: agent["subject"],
-      wallet: agent["walletAddress"],
-      listing: listing(agent["agentRegistration"]),
-      person: person(agent["agentBook"]),
-      message: greeting(usage)
-    }
+    answer =
+      %{
+        caller: agent["subject"],
+        wallet: agent["walletAddress"],
+        listing: listing(agent["agentRegistration"]),
+        person: person(agent["agentBook"]),
+        message: greeting(usage)
+      }
+      |> maybe_put(:effectivePolicy, agent["effectivePolicy"])
+      |> maybe_put(:pqKeyId, agent["pqKeyId"])
 
     json(conn, returning(answer, usage))
   end
+
+  defp maybe_put(map, _key, nil), do: map
+  defp maybe_put(map, key, val), do: Map.put(map, key, val)
 
   def lounge(conn, _params) do
     case conn.assigns.agent["agentRegistration"] do

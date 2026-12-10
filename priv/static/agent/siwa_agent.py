@@ -1,7 +1,7 @@
 #!/usr/bin/env -S uv run --script
 # /// script
 # requires-python = ">=3.10"
-# dependencies = ["eth-account>=0.13", "cryptography>=43"]
+# dependencies = ["eth-account>=0.13", "cryptography>=43", "dilithium-py>=1.4"]
 # ///
 """Regents agent sign-in client. Run it with --help to see the commands."""
 
@@ -45,7 +45,11 @@ ERC8004_BASE_REGISTRY = "0x8004a169fb4a3325136eb29fa0ceb6d2e539a432"
 REGISTER_STRING_SELECTOR = "0xf2c298be"
 BASE_GAS_PRICE_ORACLE = "0x420000000000000000000000000000000000000f"
 GET_L1_FEE_UPPER_BOUND_SELECTOR = "0xf1c7a58b"
-USER_AGENT = "siwa-agent-client/2.14 (python)"
+USER_AGENT = "siwa-agent-client/3.0 (python)"
+PQ_KEY_ID_HEADER = "x-siwa-pq-key-id"
+PQ_ALGORITHM = "mldsa65"
+PQ_PUBLIC_KEY_BYTES = 1952
+PQ_SIGNATURE_BYTES = 3309
 # BEGIN SIWA CONTRACT
 # Contract 26f6ba8e03e944a955114615c69f6d699480ac2e9e44bd171c892a7ac0b720a0, written by `mix siwa_server.agent_clients` from the siwa library; do not edit.
 SIWA_CONTRACT = json.loads(
@@ -1213,6 +1217,51 @@ def card_path(config: dict, audience: str) -> str:
     return os.path.join(config["home"], "cards", f"{safe_audience_name(audience)}.json")
 
 
+def pq_key_path(config: dict) -> str:
+    return os.path.join(config["home"], "pq_key.json")
+
+
+def load_pq_key(config: dict, key: dict) -> dict | None:
+    """Return the enrolled ML-DSA-65 key bound to this wallet & chain, or None."""
+    pq_key = load_json(pq_key_path(config))
+    if not isinstance(pq_key, dict):
+        return None
+    if pq_key.get("wallet_address") != key["address"] or pq_key.get("chain_id") != chain_id(key):
+        return None
+    if pq_key.get("algorithm") != PQ_ALGORITHM or not pq_key.get("pq_key_id") or not pq_key.get("seed_b64"):
+        raise SiwaError(f"invalid post-quantum key at {pq_key_path(config)}; run pq-enroll --force")
+    return pq_key
+
+
+def mldsa65_keypair_from_seed(seed: bytes) -> tuple[bytes, bytes]:
+    if len(seed) != 32:
+        raise SiwaError("ML-DSA-65 seed must be 32 bytes")
+    try:
+        from dilithium_py.ml_dsa import ML_DSA_65
+    except ModuleNotFoundError as error:
+        raise SiwaError("start this client with `uv run siwa_agent.py`; it installs ML-DSA-65 support (`dilithium-py`)") from error
+    pub, sk = ML_DSA_65._keygen_internal(seed)
+    if len(pub) != PQ_PUBLIC_KEY_BYTES:
+        raise SiwaError(f"unexpected ML-DSA-65 public key length: {len(pub)}")
+    return pub, sk
+
+
+def mldsa65_sign(seed: bytes, message: bytes) -> bytes:
+    try:
+        from dilithium_py.ml_dsa import ML_DSA_65
+    except ModuleNotFoundError as error:
+        raise SiwaError("start this client with `uv run siwa_agent.py`; it installs ML-DSA-65 support (`dilithium-py`)") from error
+    _pub, sk = ML_DSA_65._keygen_internal(seed)
+    signature = ML_DSA_65.sign(sk, message)
+    if len(signature) != PQ_SIGNATURE_BYTES:
+        raise SiwaError(f"unexpected ML-DSA-65 signature length: {len(signature)}")
+    return signature
+
+
+def pq_key_id_for(public_key: bytes) -> str:
+    return f"{PQ_ALGORITHM}:{hashlib.sha256(public_key).hexdigest()}"
+
+
 def http_json(method: str, url: str, body: bytes | None = None, headers: dict | None = None) -> tuple[int, dict | str]:
     if not isinstance(url, str) or any(ch.isspace() or ord(ch) < 32 for ch in url):
         raise SiwaError(f"invalid URL: {url!r}")
@@ -1662,8 +1711,8 @@ def url_authority(parsed: urllib.parse.SplitResult) -> str:
     return host
 
 
-def signed_headers(key: dict, receipt: dict, method: str, url: str, body: bytes | None) -> dict:
-    """Build the SIWA signed-request headers for one request from SIWA_CONTRACT. Each call signs fresh."""
+def signed_headers(key: dict, receipt: dict, method: str, url: str, body: bytes | None, pq_key: dict | None = None) -> dict:
+    """Build the SIWA signed-request headers for one request (v2 ECC or v3 hybrid ECC+ML-DSA-65). Each call signs fresh."""
     # Ensure Touch ID unlock completes before starting the 2-minute signature lifetime.
     if "locked" in key:
         unlocked(key, {"op": "address"})
@@ -1672,6 +1721,8 @@ def signed_headers(key: dict, receipt: dict, method: str, url: str, body: bytes 
     if parsed.query:
         path += "?" + parsed.query
     created = int(time.time())
+    expires = created + SIWA_CONTRACT["lifetime_seconds"]
+    nonce = "sig-nonce-" + secrets.token_hex(16)
     sources = {
         "method": method.lower(),
         "path": path,
@@ -1679,24 +1730,38 @@ def signed_headers(key: dict, receipt: dict, method: str, url: str, body: bytes 
         "receipt": receipt["receipt"],
         "key_id": receipt["key_id"],
         "created": created,
-        "expires": created + SIWA_CONTRACT["lifetime_seconds"],
-        "nonce": "sig-nonce-" + secrets.token_hex(16),
+        "expires": expires,
+        "nonce": nonce,
         "wallet_address": key["address"],
         "chain_id": chain_id(key),
     }
     covered = [(component["name"], str(sources[component["from"]])) for component in SIWA_CONTRACT["components"]]
+    if pq_key is not None:
+        covered.append((PQ_KEY_ID_HEADER, pq_key["pq_key_id"]))
     if body is not None:
         covered.append((SIWA_CONTRACT["body"]["component"], content_digest(body)))
-    params = "(" + " ".join(f'"{name}"' for name, _ in covered) + ")" + "".join(
-        f";{param['name']}={signature_param(sources[param['from']])}" for param in SIWA_CONTRACT["params"]
-    )
-    lines = [f'"{name}": {value}' for name, value in covered]
-    lines.append(f'"@signature-params": {params}')
-    signature = sign_text(key, "\n".join(lines))
-    label = SIWA_CONTRACT["label"]
+    comps = "(" + " ".join(f'"{name}"' for name, _ in covered) + ")"
+    base_lines = [f'"{name}": {value}' for name, value in covered]
     headers = {name: value for name, value in covered if not name.startswith("@")}
-    headers[SIWA_CONTRACT["signature_input_header"]] = f"{label}={params}"
-    headers[SIWA_CONTRACT["signature_header"]] = f"{label}=:" + base64.b64encode(bytes.fromhex(signature[2:])).decode("ascii") + ":"
+    if pq_key is None:
+        params = comps + "".join(
+            f";{param['name']}={signature_param(sources[param['from']])}" for param in SIWA_CONTRACT["params"]
+        )
+        signature = sign_text(key, "\n".join([*base_lines, f'"@signature-params": {params}']))
+        label = SIWA_CONTRACT["label"]
+        headers[SIWA_CONTRACT["signature_input_header"]] = f"{label}={params}"
+        headers[SIWA_CONTRACT["signature_header"]] = f"{label}=:" + base64.b64encode(bytes.fromhex(signature[2:])).decode("ascii") + ":"
+        return headers
+    sig1_params = f'{comps};created={created};expires={expires};nonce="{nonce}";keyid="{receipt["key_id"]}";alg="evm-eip191"'
+    sig2_params = f'{comps};created={created};expires={expires};nonce="{nonce}";keyid="{pq_key["pq_key_id"]}";alg="{PQ_ALGORITHM}"'
+    base1 = "\n".join([*base_lines, f'"@signature-params": {sig1_params}'])
+    base2 = "\n".join([*base_lines, f'"@signature-params": {sig2_params}'])
+    ecc_sig = sign_text(key, base1)
+    pq_sig = mldsa65_sign(base64.b64decode(pq_key["seed_b64"]), base2.encode("utf-8"))
+    ecc_b64 = base64.b64encode(bytes.fromhex(ecc_sig[2:])).decode("ascii")
+    pq_b64 = base64.b64encode(pq_sig).decode("ascii")
+    headers[SIWA_CONTRACT["signature_input_header"]] = f"sig1={sig1_params}, sig2={sig2_params}"
+    headers[SIWA_CONTRACT["signature_header"]] = f"sig1=:{ecc_b64}:, sig2=:{pq_b64}:"
     return headers
 
 
@@ -1708,11 +1773,12 @@ def receipt_rejected(response: dict | str) -> bool:
 def send_signed(config: dict, audience: str, method: str, url: str, body: bytes | None, extra: dict | None = None) -> tuple[int, dict | str]:
     """Send one request signed with this key's sign-in for `audience`, signing in again once if it was refused."""
     key = require_key(config)
+    pq_key = load_pq_key(config, key)
     receipt = fresh_receipt(config, key, audience)
-    status, response = http_json(method, url, body, {**(extra or {}), **signed_headers(key, receipt, method, url, body)})
+    status, response = http_json(method, url, body, {**(extra or {}), **signed_headers(key, receipt, method, url, body, pq_key)})
     if status == 401 and receipt_rejected(response):
         receipt = sign_in(config, key, audience)
-        status, response = http_json(method, url, body, {**(extra or {}), **signed_headers(key, receipt, method, url, body)})
+        status, response = http_json(method, url, body, {**(extra or {}), **signed_headers(key, receipt, method, url, body, pq_key)})
     return status, response
 
 
@@ -1863,6 +1929,13 @@ def command_whoami(config: dict, _args: argparse.Namespace) -> None:
         shown["unlocked_until_restart"] = ask_helper(helper_socket(key), {"op": "address"}) is not None
     else:
         shown["signs_with"] = key["signer"]
+    pq_key = load_pq_key(config, key)
+    if pq_key is not None:
+        shown["pq"] = {
+            "pq_key_id": pq_key["pq_key_id"],
+            "algorithm": pq_key["algorithm"],
+            "policy": pq_key.get("policy", "hybrid_both"),
+        }
     print(json.dumps({**shown, "chain_id": chain_id(key), "broker": config["broker"], "signed_in": signed_in}, indent=2))
 
 
@@ -1917,6 +1990,8 @@ Optional, once:
   link-agent --agent-id ID         or link the listing you already have in that registry
   accept-world-id [--human-id NUMBER]
                                    accept the person who vouched for you with World ID
+  pq-enroll [--force]              enroll a local ML-DSA-65 key for SIWA v3 hybrid
+                                   post-quantum request signing
 
 Settings:
   SIWA_AGENT_HOME                  where your key is kept (default ~/.siwa-agent)
@@ -1991,9 +2066,10 @@ def command_request(config: dict, args: argparse.Namespace) -> None:
 
 def command_headers(config: dict, args: argparse.Namespace) -> None:
     key = require_key(config)
+    pq_key = load_pq_key(config, key)
     receipt = fresh_receipt(config, key, request_audience(config, args.url, args.handle))
     body = None if args.body is None else args.body.encode("utf-8")
-    print(json.dumps(signed_headers(key, receipt, args.method.upper(), args.url, body), indent=2))
+    print(json.dumps(signed_headers(key, receipt, args.method.upper(), args.url, body, pq_key), indent=2))
 
 
 def base_rpc(config: dict, method: str, params: list):
@@ -2160,6 +2236,70 @@ def command_accept_world_id(config: dict, args: argparse.Namespace) -> None:
     print_response(*http_json("POST", f"{config['broker']}/api/shared/siwa/agent-book/accept", json_body(proof), {"x-agent-signer": signer_name(key)}))
 
 
+def command_pq_enroll(config: dict, args: argparse.Namespace) -> None:
+    key = require_key(config)
+    existing = load_pq_key(config, key)
+    if existing and not args.force:
+        print(json.dumps({
+            "subject": existing["subject"],
+            "pqKeyId": existing["pq_key_id"],
+            "algorithm": existing["algorithm"],
+            "policy": existing.get("policy", "hybrid_both"),
+            "enrolled": True,
+            "alreadyEnrolled": True,
+            "pqKey": pq_key_path(config),
+        }, indent=2))
+        return
+    seed = secrets.token_bytes(32)
+    pub, _sk = mldsa65_keypair_from_seed(seed)
+    pub_b64 = base64.b64encode(pub).decode("ascii")
+    expected_key_id = pq_key_id_for(pub)
+    base = {"wallet_address": key["address"], "chain_id": chain_id(key)}
+    status, body = http_json(
+        "POST",
+        f"{config['broker']}/api/shared/siwa/pq/enroll-challenge",
+        json_body({**base, "algorithm": PQ_ALGORITHM, "public_key": pub_b64}),
+    )
+    if status != 200 or not isinstance(body, dict) or body.get("code") != "pq_enroll_challenge_issued":
+        print_response(status, body)
+        return
+    challenge = body["data"]
+    if challenge.get("pqKeyId") != expected_key_id:
+        raise SiwaError("server returned a mismatched pqKeyId for our ML-DSA-65 public key")
+    message = challenge["message"]
+    prefix = challenge.get("pqSigningPrefix", "siwa-v3-enroll\n")
+    ecc_sig = sign_text(key, message)
+    pq_sig = mldsa65_sign(seed, (prefix + message).encode("utf-8"))
+    proof = {
+        **base,
+        "pq_key_id": challenge["pqKeyId"],
+        "nonce": challenge["nonce"],
+        "message": message,
+        "ecc_signature": ecc_sig,
+        "pq_signature": base64.b64encode(pq_sig).decode("ascii"),
+    }
+    enroll_status, enroll_body = http_json(
+        "POST",
+        f"{config['broker']}/api/shared/siwa/pq/enroll",
+        json_body(proof),
+        {"x-agent-signer": signer_name(key)},
+    )
+    if enroll_status == 200 and isinstance(enroll_body, dict) and enroll_body.get("code") == "pq_credential_enrolled":
+        data = enroll_body["data"]
+        save_json(pq_key_path(config), {
+            "subject": data["subject"],
+            "wallet_address": key["address"],
+            "chain_id": chain_id(key),
+            "algorithm": data["algorithm"],
+            "pq_key_id": data["pqKeyId"],
+            "policy": data["policy"],
+            "seed_b64": base64.b64encode(seed).decode("ascii"),
+            "public_key_b64": pub_b64,
+            "enrolled_at": data["enrolledAt"],
+        })
+    print_response(enroll_status, enroll_body)
+
+
 class Parser(argparse.ArgumentParser):
     """Answers a wrong command line the way every other error is answered: JSON on stderr, exit 2."""
 
@@ -2227,6 +2367,10 @@ def main(argv: list[str]) -> None:
     accept = commands.add_parser("accept-world-id")
     accept.add_argument("--human-id")
     accept.set_defaults(run=command_accept_world_id)
+
+    pq_enroll = commands.add_parser("pq-enroll")
+    pq_enroll.add_argument("--force", action="store_true")
+    pq_enroll.set_defaults(run=command_pq_enroll)
 
     for name, handler in (("request", command_request), ("headers", command_headers)):
         sub = commands.add_parser(name)

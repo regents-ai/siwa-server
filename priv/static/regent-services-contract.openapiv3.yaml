@@ -2044,8 +2044,8 @@ components:
       description: The chain the wallet signs in on, Ethereum (1) or Base (8453). An ordinary wallet's signature holds on every chain; a smart wallet's is checked on this chain.
     VerificationMethod:
       type: string
-      enum: [eoa_recovery, erc1271, erc6492]
-      description: How the wallet's signature was proven. eoa_recovery holds on every chain; erc1271 and erc6492 hold on the chain named by chainId only.
+      enum: [eoa_recovery, erc1271, erc6492, mldsa65]
+      description: How the wallet's signature was proven. eoa_recovery holds on every chain; erc1271 and erc6492 hold on the chain named by chainId only; mldsa65 applies to pq_only requests.
     HexData:
       type: string
       pattern: "^0x[a-fA-F0-9]*$"
@@ -2139,30 +2139,50 @@ components:
       properties:
         keys:
           type: array
-          maxItems: 2
+          maxItems: 4
           items:
-            type: object
-            additionalProperties: false
-            required: [kty, crv, alg, use, kid, x]
-            properties:
-              kty:
-                type: string
-                enum: [OKP]
-              crv:
-                type: string
-                enum: [Ed25519]
-              alg:
-                type: string
-                enum: [EdDSA]
-              use:
-                type: string
-                enum: [sig]
-              kid:
-                type: string
-                description: The key's RFC 7638 thumbprint, unpadded base64url.
-              x:
-                type: string
-                description: The public key, unpadded base64url.
+            oneOf:
+              - type: object
+                additionalProperties: false
+                required: [kty, crv, alg, use, kid, x]
+                properties:
+                  kty:
+                    type: string
+                    enum: [OKP]
+                  crv:
+                    type: string
+                    enum: [Ed25519]
+                  alg:
+                    type: string
+                    enum: [EdDSA]
+                  use:
+                    type: string
+                    enum: [sig]
+                  kid:
+                    type: string
+                    description: The key's RFC 7638 thumbprint, unpadded base64url.
+                  x:
+                    type: string
+                    description: The public key, unpadded base64url.
+              - type: object
+                additionalProperties: false
+                required: [kty, alg, use, kid, pub]
+                properties:
+                  kty:
+                    type: string
+                    enum: [AKP]
+                  alg:
+                    type: string
+                    enum: [ML-DSA-65]
+                  use:
+                    type: string
+                    enum: [sig]
+                  kid:
+                    type: string
+                    description: The ML-DSA-65 AKP key's RFC 7638 thumbprint, unpadded base64url.
+                  pub:
+                    type: string
+                    description: The 1,952-byte FIPS 204 ML-DSA-65 public key, unpadded base64url.
     HelloCardRequest:
       type: object
       additionalProperties: false
@@ -2186,7 +2206,10 @@ components:
           properties:
             card:
               type: string
-              description: The compact JWS; its payload is exactly the other eight fields.
+              description: The compact EdDSA JWS; its payload is exactly the other eight fields.
+            cardPq:
+              type: string
+              description: Optional compact ML-DSA-65 JWS over the same eight fields when SIWA_CARD_PQ_KEYS is configured.
             cardId:
               type: string
               description: 16 random bytes, unpadded base64url.
@@ -2321,6 +2344,14 @@ components:
               type: string
             verificationMethod:
               $ref: "#/components/schemas/VerificationMethod"
+            effectivePolicy:
+              type: string
+              enum: [ecc_only, hybrid_both, pq_only]
+              description: The SIWA authentication policy enforced for this request.
+            pqKeyId:
+              type: string
+              pattern: "^mldsa65:[0-9a-f]{64}$"
+              description: Sent when verified under SIWA v3 hybrid_both or pq_only policy.
             principal:
               $ref: "#/components/schemas/WalletPrincipal"
             agentRegistration:
@@ -2349,7 +2380,7 @@ components:
               items:
                 type: string
             leaseExpiresAt:
-              description: Sent only when the site asked for a lease and the wallet signed with its own key. Until then the site checks this agent's read-only requests under the same receipt itself. Never after receiptExpiresAt, nor after the end of the billing period a production site's agent was counted in.
+              description: Sent only when the site asked for a lease, the wallet signed with its own key, and effectivePolicy is ecc_only. Post-quantum enrolled agents never receive an ECC-only lease. Never after receiptExpiresAt, nor after the end of the billing period a production site's agent was counted in.
               type: string
               format: date-time
             subject:

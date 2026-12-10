@@ -33,6 +33,7 @@ SIGNED_HEADERS = (
     "x-timestamp",
     "x-agent-wallet-address",
     "x-agent-chain-id",
+    "x-siwa-pq-key-id",
     "content-digest",
 )
 

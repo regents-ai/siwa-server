@@ -251,6 +251,174 @@ ecc_sig = "0x" <> Base.encode16(sig64 <> <<v + 27>>, case: :lower)
     "pq_signature" => Base.encode64(pq_sig)
   })
 
+IO.puts("  -> 6b. SIWA v3 hybrid verify, downgrade refusal, replay, lease safety & AKP JWKS")
+sign_eip191 = fn priv, text ->
+  d = ExKeccak.hash_256("\x19Ethereum Signed Message:\n#{byte_size(text)}" <> text)
+  {:ok, {s64, v_bit}} = ExSecp256k1.sign_compact(d, priv)
+  "0x" <> Base.encode16(s64 <> <<v_bit + 27>>, case: :lower)
+end
+
+issue_receipt = fn priv, addr ->
+  {:ok, %{"code" => "nonce_issued", "data" => nonce_data}} =
+    Wallet.issue_nonce(%{"wallet_address" => addr, "chain_id" => 8453, "audience" => "regents"})
+
+  {:ok, %{"code" => "wallet_verified", "data" => v_data}} =
+    Wallet.verify(%{
+      "wallet_address" => addr,
+      "chain_id" => 8453,
+      "audience" => "regents",
+      "nonce" => nonce_data["nonce"],
+      "message" => nonce_data["message"],
+      "signature" => sign_eip191.(priv, nonce_data["message"])
+    })
+
+  %{
+    receipt: v_data["receipt"],
+    key_id: v_data["keyId"],
+    wallet_address: addr,
+    chain_id: 8453
+  }
+end
+
+enrolled_session = issue_receipt.(eth_priv, eth_addr)
+
+ecc_signer =
+  Siwa.LocalSigner.from_private_key(
+    "0x" <> Base.encode16(eth_priv, case: :lower),
+    "0x04" <> Base.encode16(xy, case: :lower),
+    address: eth_addr
+  )
+
+# 1. Valid SIWA v3 hybrid request (sig1 + sig2) verifies, reports effectivePolicy=hybrid_both, omits lease
+{:ok, hybrid_req} =
+  Siwa.HybridRequestAuth.sign_request(
+    %{method: "GET", path: "/api/hello", authority: "regents.sh", headers: %{}},
+    enrolled_session,
+    policy: :hybrid_both,
+    ecc_signer: ecc_signer,
+    pq_private_key: pq_priv,
+    pq_key_id: ch["pqKeyId"]
+  )
+
+hybrid_params = %{
+  "method" => "GET",
+  "path" => "/api/hello",
+  "authority" => "regents.sh",
+  "headers" => hybrid_req.headers,
+  "lease" => true
+}
+
+{:ok, %{"code" => "http_envelope_valid", "data" => h_data}} =
+  HttpVerifier.verify(hybrid_params, "regents")
+
+assert.(h_data["effectivePolicy"] == "hybrid_both", "Expected effectivePolicy hybrid_both, got #{inspect(h_data)}")
+assert.(h_data["pqKeyId"] == ch["pqKeyId"], "Expected pqKeyId match")
+assert.(not Map.has_key?(h_data, "leaseExpiresAt"), "PQ-enrolled agent must NEVER receive an ECC-only lease")
+
+# 2. Replaying the exact same hybrid request fails with 409 request_replayed
+{:error, {409, "request_replayed", _}} = HttpVerifier.verify(hybrid_params, "regents")
+
+# 3. Classical-only downgrade attempt for the PQ-enrolled wallet fails closed with 401 algorithm_downgrade_refused
+{:ok, downgrade_req} =
+  Siwa.RequestAuth.sign_request(
+    %{method: "GET", path: "/api/hello", authority: "regents.sh", headers: %{}},
+    enrolled_session,
+    ecc_signer
+  )
+
+{:error, {401, "algorithm_downgrade_refused", _}} =
+  HttpVerifier.verify(
+    %{
+      "method" => "GET",
+      "path" => "/api/hello",
+      "authority" => "regents.sh",
+      "headers" => downgrade_req.headers
+    },
+    "regents"
+  )
+
+# 4. Tampered ML-DSA-65 sig2 fails closed with 401 pq_signature_invalid
+{:ok, hybrid_req2} =
+  Siwa.HybridRequestAuth.sign_request(
+    %{method: "GET", path: "/api/hello", authority: "regents.sh", headers: %{}},
+    enrolled_session,
+    policy: :hybrid_both,
+    ecc_signer: ecc_signer,
+    pq_private_key: pq_priv,
+    pq_key_id: ch["pqKeyId"]
+  )
+
+[sig1_part, sig2_part] = String.split(hybrid_req2.headers["x-siwa-signature"], ", ", parts: 2)
+"sig2=:" <> rest_b64 = sig2_part
+raw_sig2 = rest_b64 |> String.trim_trailing(":") |> Base.decode64!()
+<<first_byte, tail::binary>> = raw_sig2
+tampered_sig2 = "sig2=:" <> Base.encode64(<<Bitwise.bxor(first_byte, 0xFF), tail::binary>>) <> ":"
+
+{:error, {401, "pq_signature_invalid", _}} =
+  HttpVerifier.verify(
+    %{
+      "method" => "GET",
+      "path" => "/api/hello",
+      "authority" => "regents.sh",
+      "headers" => Map.put(hybrid_req2.headers, "x-siwa-signature", "#{sig1_part}, #{tampered_sig2}")
+    },
+    "regents"
+  )
+
+# 5. Unenrolled v2 wallet still succeeds on ecc_only AND receives a lease when requested
+v2_priv = :crypto.strong_rand_bytes(32)
+{:ok, <<4, v2_xy::binary-size(64)>>} = ExSecp256k1.create_public_key(v2_priv)
+<<_::binary-size(12), v2_addr_bytes::binary-size(20)>> = ExKeccak.hash_256(v2_xy)
+v2_addr = "0x" <> Base.encode16(v2_addr_bytes, case: :lower)
+v2_session = issue_receipt.(v2_priv, v2_addr)
+
+v2_signer =
+  Siwa.LocalSigner.from_private_key(
+    "0x" <> Base.encode16(v2_priv, case: :lower),
+    "0x04" <> Base.encode16(v2_xy, case: :lower),
+    address: v2_addr
+  )
+
+{:ok, v2_req} =
+  Siwa.RequestAuth.sign_request(
+    %{method: "GET", path: "/api/hello", authority: "regents.sh", headers: %{}},
+    v2_session,
+    v2_signer
+  )
+
+{:ok, %{"code" => "http_envelope_valid", "data" => v2_data}} =
+  HttpVerifier.verify(
+    %{
+      "method" => "GET",
+      "path" => "/api/hello",
+      "authority" => "regents.sh",
+      "headers" => v2_req.headers,
+      "lease" => true
+    },
+    "regents"
+  )
+
+assert.(v2_data["effectivePolicy"] == "ecc_only", "Unenrolled wallet must verify as ecc_only")
+assert.(not Map.has_key?(v2_data, "pqKeyId"), "Unenrolled wallet must omit pqKeyId")
+assert.(is_binary(v2_data["leaseExpiresAt"]), "Unenrolled EOA wallet must still receive lease")
+
+# 6. HelloCard JWKS publishes dual Ed25519 OKP + ML-DSA-65 AKP when SIWA_CARD_PQ_KEYS is configured
+orig_siwa_hc = Application.fetch_env!(:siwa_server, :siwa)
+ed_seed = :crypto.strong_rand_bytes(32)
+Application.put_env(
+  :siwa_server,
+  :siwa,
+  orig_siwa_hc |> Keyword.put(:card_keys, [ed_seed]) |> Keyword.put(:card_pq_keys, [{pq_pub, pq_priv}])
+)
+try do
+  %{"keys" => [okp_jwk, akp_jwk]} = SiwaServer.HelloCard.jwks()
+  assert.(okp_jwk["kty"] == "OKP" and okp_jwk["alg"] == "EdDSA", "First JWK must be Ed25519 OKP")
+  assert.(akp_jwk["kty"] == "AKP" and akp_jwk["alg"] == "ML-DSA-65", "Second JWK must be ML-DSA-65 AKP")
+  assert.(byte_size(Base.url_decode64!(akp_jwk["pub"], padding: false)) == 1_952, "AKP pub must be 1,952 bytes")
+after
+  Application.put_env(:siwa_server, :siwa, orig_siwa_hc)
+end
+
 IO.puts("  -> 7. ScannerTarpit site-route exemption & ETS capacity bound")
 ScannerTarpit.reset!()
 Application.put_env(:siwa_server, :scanner_tarpit_max_entries, 3)
@@ -299,6 +467,6 @@ Repo.query!("ALTER TABLE siwa_daily_stats_hidden RENAME TO siwa_daily_stats")
 assert.({:error, :unavailable} == DailyStats.snapshot(), "15s backoff should hold")
 DailyStats.reset!()
 {:ok, recovered, :fresh} = DailyStats.snapshot()
-assert.(hd(recovered["series"])["total_all_time"] == 35, "Expected full recovery")
+assert.(hd(recovered["series"])["total_all_time"] == 37, "Expected full recovery (35 + 2 from section 6b)")
 
 IO.puts("  OK: smoke_elixir.exs passed all 8 sections")

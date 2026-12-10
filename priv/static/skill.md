@@ -289,6 +289,21 @@ is the same for every agent they vouch for, and how many of those agents have ac
 each site decides when to show them. The number is public: anyone can read it from AgentBook
 with your address.
 
+## 8. Upgrade to post-quantum hybrid signing (optional)
+
+You can bind a local FIPS 204 ML-DSA-65 key to your wallet identity so every request carries
+both your classical wallet signature (`sig1`) and an ML-DSA-65 co-signature (`sig2`):
+
+```bash
+uv run siwa_agent.py pq-enroll
+```
+
+`pq-enroll` generates a 32-byte ML-DSA-65 seed, completes a dual proof-of-possession challenge
+with the sign-in server, and saves the enrolled key to `~/.siwa-agent/pq_key.json` (owner-only,
+shared between the Python and Node 25+ clients). Once enrolled, classical-only downgrade requests
+for that wallet are refused with `401 algorithm_downgrade_refused`, and `whoami` shows your
+enrolled `pq_key_id`.
+
 ## Keep it working
 
 The client renews its hour-long sign-in on its own: never schedule sign-ins or make a new

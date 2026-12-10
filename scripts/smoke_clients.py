@@ -290,6 +290,56 @@ class MockHandler(BaseHTTPRequestHandler):
             self.wfile.write(payload)
             return
 
+        if self.path == "/api/shared/siwa/pq/enroll-challenge":
+            pub_raw = __import__("base64").b64decode(body["public_key"])
+            assert len(pub_raw) == 1952, f"expected 1952B pub, got {len(pub_raw)}"
+            pq_kid = "mldsa65:" + __import__("hashlib").sha256(pub_raw).hexdigest()
+            state.pq_challenge = {
+                "subject": f"eip155:{body['chain_id']}:{body['wallet_address'].lower()}",
+                "walletAddress": body["wallet_address"].lower(),
+                "chainId": body["chain_id"],
+                "algorithm": "mldsa65",
+                "pqKeyId": pq_kid,
+                "nonce": "a" * 32,
+                "message": f"SIWA v3 Post-Quantum Credential Enrollment\nPQ Key ID: {pq_kid}",
+                "pqSigningPrefix": "siwa-v3-enroll\n",
+                "issuedAt": "2026-12-10T00:00:00Z",
+                "expiresAt": "2099-01-01T00:00:00Z",
+            }
+            payload = json.dumps({"code": "pq_enroll_challenge_issued", "data": state.pq_challenge}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+            return
+
+        if self.path == "/api/shared/siwa/pq/enroll":
+            pq_sig = __import__("base64").b64decode(body["pq_signature"])
+            assert len(pq_sig) == 3309, f"expected 3309B sig, got {len(pq_sig)}"
+            state.last_pq_enroll = body
+            payload = json.dumps({
+                "code": "pq_credential_enrolled",
+                "data": {
+                    "id": "00000000-0000-0000-0000-000000000001",
+                    "subject": state.pq_challenge["subject"],
+                    "walletAddress": state.pq_challenge["walletAddress"],
+                    "chainId": state.pq_challenge["chainId"],
+                    "pqKeyId": state.pq_challenge["pqKeyId"],
+                    "algorithm": "mldsa65",
+                    "algVersion": 1,
+                    "policy": "hybrid_both",
+                    "eccVerificationMethod": "eoa_recovery",
+                    "enrolledAt": "2026-12-10T00:00:01Z",
+                },
+            }).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+            return
+
         if self.path == "/slow":
             time.sleep(2.5)
             self.send_response(200)
@@ -702,6 +752,127 @@ console.log("NODE_MISC_OK");
         assert "NODE_MISC_OK" in out_misc, out_misc
 
     print("   OK (Python & Node: timeout, M9 Touch ID timestamp, chain_id receipt cache, Content-Type)")
+
+    print("==> 6. SIWA v3 PQ: HELP parity, site helper header forwarding, Node/Python pq-enroll & OTP 29 hybrid interop")
+    # 6a. Site helpers both forward x-siwa-pq-key-id
+    assert "x-siwa-pq-key-id" in py_site.SIGNED_HEADERS, "siwa_site.py missing x-siwa-pq-key-id"
+    assert '"x-siwa-pq-key-id"' in open(JS_SITE, encoding="utf-8").read(), "siwa-site.mjs missing x-siwa-pq-key-id"
+
+    # 6b. HELP text parity between Python and Node clients
+    py_help_out = subprocess.check_output([PY_BIN, PY_AGENT, "--help"], text=True)
+    js_help_out = subprocess.check_output([NODE_BIN, JS_AGENT, "--help"], text=True)
+    py_help_body = py_help_out.split("\n\n", 1)[1]
+    js_help_body = js_help_out.split("\n\n", 1)[1]
+    assert py_help_body == js_help_body, f"HELP mismatch between Python and Node clients!\nPY:\n{py_help_body}\nJS:\n{js_help_body}"
+
+    # 6c. Cross-language pq-enroll (Node native ML-DSA-65) + shared pq_key.json + Python (uv) & Node hybrid signing -> OTP 29 verification!
+    uv_bin = _shutil.which("uv") or os.path.expanduser("~/.local/bin/uv")
+    assert uv_bin and os.path.exists(uv_bin), "uv required to test Python ML-DSA-65 client"
+
+    # Use a real deterministic secp256k1 test key (never used on chain) via a simple Python signer helper
+    test_eth_priv = "0x" + "22" * 32
+    derive_addr_py = (
+        "from eth_account import Account; "
+        f"print(Account.from_key({test_eth_priv!r}).address.lower())"
+    )
+    pq_eth_addr = subprocess.check_output(
+        [uv_bin, "run", "--with", "eth-account>=0.13", "python", "-c", derive_addr_py],
+        text=True,
+    ).strip()
+
+    with tempfile.TemporaryDirectory() as td:
+        signer_script = os.path.join(td, "sign.py")
+        with open(signer_script, "w", encoding="utf-8") as f:
+            f.write(
+                "import os\n"
+                "from eth_account import Account\n"
+                "from eth_account.messages import encode_defunct\n"
+                f"s = Account.sign_message(encode_defunct(text=os.environ['SIWA_MESSAGE']), private_key={test_eth_priv!r})\n"
+                "print('0x' + s.signature.hex().removeprefix('0x'))\n"
+            )
+        signer_cmd = f"{shlex.quote(uv_bin)} run --with 'eth-account>=0.13' python {shlex.quote(signer_script)}"
+        env_pq = dict(os.environ, SIWA_AGENT_HOME=td, SIWA_BROKER=base_url)
+
+        # Configure wallet via Node client, enroll PQ key via Node native ML-DSA-65
+        subprocess.check_output(
+            [NODE_BIN, JS_AGENT, "use-wallet", pq_eth_addr, "--signer", signer_cmd],
+            env=env_pq,
+            text=True,
+        )
+        enroll_out = subprocess.check_output([NODE_BIN, JS_AGENT, "pq-enroll"], env=env_pq, text=True)
+        enroll_json = json.loads(enroll_out)
+        assert enroll_json["status"] == 200 and enroll_json["body"]["code"] == "pq_credential_enrolled", enroll_json
+
+        pq_file = os.path.join(td, "pq_key.json")
+        assert os.path.exists(pq_file), "pq_key.json not written"
+        assert (os.stat(pq_file).st_mode & 0o777) == 0o600, f"pq_key.json mode must be 0600, got {oct(os.stat(pq_file).st_mode)}"
+        pq_saved = json.loads(open(pq_file, encoding="utf-8").read())
+
+        # Both Node and Python whoami show the exact same enrolled pq_key_id
+        for label, cmd in [("Node", [NODE_BIN, JS_AGENT]), ("Python", [uv_bin, "run", PY_AGENT])]:
+            who = json.loads(subprocess.check_output(cmd + ["whoami"], env=env_pq, text=True))
+            assert who.get("pq", {}).get("pq_key_id") == pq_saved["pq_key_id"], f"{label} whoami missing pq: {who}"
+
+        # Seed a cached receipt for practice handle `demo` so `headers` signs locally with both Node & Python!
+        os.makedirs(os.path.join(td, "receipts"), exist_ok=True)
+        with open(os.path.join(td, "receipts", "demo.json"), "w", encoding="utf-8") as f:
+            json.dump({
+                "address": pq_eth_addr,
+                "chain_id": 8453,
+                "audience": "demo",
+                "receipt": "smoke.fake.receipt",
+                "receipt_expires_at": "2099-01-01T00:00:00Z",
+                "key_id": pq_eth_addr,
+            }, f)
+
+        node_hdrs = json.loads(
+            subprocess.check_output(
+                [NODE_BIN, JS_AGENT, "headers", "POST", "http://localhost:4000/api/hello", "--handle", "demo", "--body", '{"hi":1}'],
+                env=env_pq,
+                text=True,
+            )
+        )
+        py_hdrs = json.loads(
+            subprocess.check_output(
+                [uv_bin, "run", PY_AGENT, "headers", "POST", "http://localhost:4000/api/hello", "--handle", "demo", "--body", '{"hi":1}'],
+                env=env_pq,
+                text=True,
+            )
+        )
+
+        # Verify BOTH Node-signed AND Python-signed hybrid headers directly with OTP 29 Siwa.HybridRequestAuth!
+        verify_payload = {
+            "pub_b64": pq_saved["public_key_b64"],
+            "pq_key_id": pq_saved["pq_key_id"],
+            "wallet": pq_eth_addr,
+            "node_headers": node_hdrs,
+            "py_headers": py_hdrs,
+        }
+        verify_file = os.path.join(td, "verify.json")
+        with open(verify_file, "w", encoding="utf-8") as f:
+            json.dump(verify_payload, f)
+
+        ex_check = (
+            f'data = File.read!({json.dumps(verify_file)}) |> Jason.decode!(); '
+            'pub = Base.decode64!(data["pub_b64"]); '
+            'for {lang, hdrs} <- [{"node", data["node_headers"]}, {"python", data["py_headers"]}] do '
+            '  {:ok, res} = Siwa.HybridRequestAuth.verify_request('
+            '    %{method: "POST", path: "/api/hello", authority: "localhost:4000", body: ~s({"hi":1}), headers: hdrs}, '
+            '    agent_policy: :hybrid_both, high_water_policy: :hybrid_both, pq_public_key: pub, '
+            '    expected_pq_key_id: data["pq_key_id"], expected_wallet: data["wallet"], '
+            '    expected_chain_id: 8453, authorities: ["localhost:4000"]'
+            '  ); '
+            '  unless res.effective_policy == :hybrid_both and res.ecc_method == :eoa_recovery do '
+            '    raise "Unexpected result for #{lang}: #{inspect(res)}" '
+            '  end; '
+            'end; '
+            'IO.puts("CROSS_LANG_V3_OTP29_OK")'
+        )
+        mix_cmd = ([_mise, "exec", "--"] if os.path.exists(_mise) else []) + ["mix", "run", "--no-start", "-e", ex_check]
+        otp_out = subprocess.check_output(mix_cmd, cwd=REPO, text=True)
+        assert "CROSS_LANG_V3_OTP29_OK" in otp_out, otp_out
+
+    print("   OK (SIWA v3: HELP parity, site helpers, Node+Python shared pq_key.json -> OTP 29 HybridRequestAuth)")
 finally:
     mock_srv.shutdown()
 

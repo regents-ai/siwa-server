@@ -49,7 +49,7 @@ defmodule SiwaServerWeb.HelloCardController do
        {400, "invalid_request", "the body must be {\"pairedOn\": \"<site>\"} and nothing else"}}
 
   defp signed_request(conn) do
-    forwarded = Siwa.Contract.forwarded_headers()
+    forwarded = Siwa.ContractV3.forwarded_headers()
 
     with {:ok, headers} <- unique_forwarded_headers(conn.req_headers, forwarded) do
       {:ok,
