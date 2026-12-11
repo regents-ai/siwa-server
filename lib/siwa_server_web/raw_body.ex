@@ -1,11 +1,12 @@
 defmodule SiwaServerWeb.RawBody do
   @moduledoc """
   The body reader `Plug.Parsers` reads JSON with (`SiwaServerWeb.Endpoint`).
-  For the two requests whose signature is over the bytes as sent, it also keeps
-  the body exactly as received, in `conn.private.raw_body`: Stripe's notices
-  (`SiwaServer.Billing.Notice.verify/4`) and an agent's hello card request,
-  whose `content-digest` is signed (`SiwaServerWeb.HelloCardController`). Every
-  other request is only read.
+  For the requests whose signature is over the bytes as sent, it also keeps the
+  body exactly as received, in `conn.private.raw_body`: Stripe's notices
+  (`SiwaServer.Billing.Notice.verify/4`) and an agent's hello card and workload
+  grant requests, whose `content-digest` is signed
+  (`SiwaServerWeb.HelloCardController`, `SiwaServerWeb.WorkloadGrantController`).
+  Every other request is only read.
 
   Matches on `conn.path_info` (the same segment list `SiwaServerWeb.Router`
   routes on) so a trailing slash never skips raw-body capture, and accumulates
@@ -14,7 +15,8 @@ defmodule SiwaServerWeb.RawBody do
 
   @path_infos [
     ["api", "stripe", "webhook"],
-    ["api", "shared", "siwa", "hello-card"]
+    ["api", "shared", "siwa", "hello-card"],
+    ["api", "shared", "siwa", "workload-grant"]
   ]
 
   @spec read_body(Plug.Conn.t(), keyword()) ::

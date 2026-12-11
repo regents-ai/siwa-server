@@ -18,6 +18,7 @@ defmodule SiwaServerWeb.Router do
         :agent_profile,
         :siwa_audience,
         :siwa_hello_card,
+        :siwa_workload_grant,
         :siwa_pq_enroll,
         :siwa_lease_state
       ] do
@@ -64,6 +65,11 @@ defmodule SiwaServerWeb.Router do
     get "/regent-services-contract.openapiv3.yaml", DiscoveryController, :services_contract
     get "/api/shared/siwa/audiences", DiscoveryController, :audiences
     get "/.well-known/jwks.json", HelloCardController, :jwks
+    get "/.well-known/workload-jwks.json", WorkloadGrantController, :jwks
+
+    get "/issuers/eip155/:chain/:address/.well-known/openid-configuration",
+        WorkloadGrantController,
+        :metadata
   end
 
   scope "/", SiwaServerWeb do
@@ -79,6 +85,11 @@ defmodule SiwaServerWeb.Router do
   scope "/api/shared/siwa", SiwaServerWeb do
     pipe_through :siwa_hello_card
     post "/hello-card", HelloCardController, :create
+  end
+
+  scope "/api/shared/siwa", SiwaServerWeb do
+    pipe_through :siwa_workload_grant
+    post "/workload-grant", WorkloadGrantController, :create
   end
 
   scope "/api/shared/siwa", SiwaServerWeb do

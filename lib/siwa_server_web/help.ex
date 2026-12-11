@@ -315,6 +315,21 @@ defmodule SiwaServerWeb.Help do
     ]
   end
 
+  defp steps("workload_grant_not_configured", _context) do
+    [
+      "This sign-in service gives out no workload grants yet. ",
+      "Tell your person if a service asks for one."
+    ]
+  end
+
+  defp steps("workload_issuer_not_found", _context) do
+    [
+      "An agent's workload issuer is this server's address, then ",
+      "/issuers/eip155/<chain id>/<address in lowercase hex>. ",
+      "Register the issuer a grant names in its `iss`."
+    ]
+  end
+
   defp steps(code, _context)
        when code in ~w(transaction_not_registration registration_reverted) do
     [

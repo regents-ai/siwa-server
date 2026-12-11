@@ -264,6 +264,138 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorEnvelope"
+  /api/shared/siwa/workload-grant:
+    post:
+      operationId: issueWorkloadGrant
+      tags: [auth]
+      description: >-
+        An agent asks for a Workload Authorization Grant
+        (draft-carleton-workload-authz-grant-02) for one outside authorization
+        server, with an ordinary signed request addressed to this server itself:
+        the signed authority is this server's own host, and the receipt is the
+        agent's sign-in for any Regent site. The grant is a compact JWS, header
+        exactly {"alg": "ES256", "typ": "oauth-wag+jwt", "kid": ...}, signed with
+        the first key in /.well-known/workload-jwks.json, with the claims iss
+        (the agent's issuer, <this server's URL>/issuers/eip155/<chain
+        id>/<address in lower case>), sub (eip155:<chain id>:<address>), aud
+        (audience as sent), iat, nbf (= iat), exp (iat + 60) and jti (16 random
+        bytes, unpadded base64url), and scope and aud_tenant only when asked
+        for. iss and sub always come from the signed request. Nothing is
+        stored. Sent with cache-control no-store. At most 60 requests a minute
+        for each calling address.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/WorkloadGrantRequest"
+      responses:
+        "200":
+          description: The grant and what it says (workload_grant)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WorkloadGrantResponse"
+        "400":
+          description: >-
+            The body is not JSON (bad_request), or is not exactly audience with
+            optional audTenant and scope, each within its rule (invalid_request)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "401":
+          description: >-
+            The signed request failed: it is unsigned, signed for another host,
+            its receipt is not for a Regent site, or its signature does not check
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "409":
+          description: The signed request was used before (request_replayed)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "413":
+          $ref: "#/components/responses/ControlBodyTooLarge"
+        "415":
+          $ref: "#/components/responses/ControlUnsupportedMediaType"
+        "429":
+          $ref: "#/components/responses/RateLimitError"
+        "500":
+          description: SIWA HTTP verification is not configured on this server
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "502":
+          description: A smart wallet signature lookup failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "503":
+          description: This server signs no workload grants until SIWA_GRANT_KEYS is set (workload_grant_not_configured)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+  /.well-known/workload-jwks.json:
+    get:
+      operationId: readWorkloadGrantKeys
+      tags: [auth]
+      description: >-
+        The public keys workload grants are signed with, as P-256 JSON Web
+        Keys. The first signs; every key is listed, so a grant signed with a
+        key that is being replaced still checks. Each kid is the key's RFC 7638
+        thumbprint. The list is empty while this server signs no grants. Sent
+        with cache-control public, max-age=300.
+      responses:
+        "200":
+          description: The published keys
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WorkloadGrantKeys"
+  /issuers/eip155/{chain}/{address}/.well-known/openid-configuration:
+    get:
+      operationId: readWorkloadIssuerMetadata
+      tags: [auth]
+      description: >-
+        One agent's workload issuer metadata, exactly issuer (the same string
+        as that agent's grants' iss) and jwks_uri. It answers for any
+        well-formed agent and reads nothing. Sent with cache-control public,
+        max-age=300.
+      parameters:
+        - name: chain
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: "^[1-9][0-9]*$"
+          description: The chain id, a positive decimal number.
+        - name: address
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: "^0x[0-9a-f]{40}$"
+          description: The agent's address in lower case.
+      responses:
+        "200":
+          description: The issuer metadata
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WorkloadIssuerMetadata"
+        "404":
+          description: The chain or address is not well formed (workload_issuer_not_found)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
   /api/shared/siwa/wallet/nonce:
     post:
       operationId: createSharedWalletSiwaNonce
@@ -2898,6 +3030,102 @@ components:
               type: string
               format: date-time
               description: A day after issuedAt.
+    WorkloadGrantRequest:
+      type: object
+      additionalProperties: false
+      required: [audience]
+      properties:
+        audience:
+          type: string
+          format: uri
+          maxLength: 255
+          description: The authorization server's issuer, an https URL with a host and no fragment, at most 255 bytes. Becomes aud as sent.
+        audTenant:
+          type: string
+          minLength: 1
+          maxLength: 255
+          description: Optional, 1 to 255 bytes. Becomes aud_tenant.
+        scope:
+          type: string
+          minLength: 1
+          maxLength: 1000
+          description: Optional RFC 6749 scope tokens separated by single spaces, 1 to 1000 bytes. Becomes scope.
+    WorkloadGrantResponse:
+      type: object
+      additionalProperties: false
+      required: [code, data]
+      properties:
+        code:
+          type: string
+          enum: [workload_grant]
+        data:
+          type: object
+          additionalProperties: false
+          required: [grant, issuer, subject, audience, expiresAt]
+          properties:
+            grant:
+              type: string
+              description: The compact ES256 JWS, typ oauth-wag+jwt.
+            issuer:
+              type: string
+              format: uri
+              description: The grant's iss, <this server's URL>/issuers/eip155/<chain id>/<address in lower case>.
+            subject:
+              type: string
+              description: The grant's sub, eip155:<chain id>:<address in lower case>.
+            audience:
+              type: string
+              format: uri
+              description: The grant's aud, as sent.
+            expiresAt:
+              type: string
+              format: date-time
+              description: The grant's exp, 60 seconds after it was issued.
+    WorkloadGrantKeys:
+      type: object
+      additionalProperties: false
+      required: [keys]
+      properties:
+        keys:
+          type: array
+          maxItems: 2
+          items:
+            type: object
+            additionalProperties: false
+            required: [kty, crv, alg, use, kid, x, y]
+            properties:
+              kty:
+                type: string
+                enum: [EC]
+              crv:
+                type: string
+                enum: [P-256]
+              alg:
+                type: string
+                enum: [ES256]
+              use:
+                type: string
+                enum: [sig]
+              kid:
+                type: string
+                description: The key's RFC 7638 thumbprint, unpadded base64url.
+              x:
+                type: string
+                description: The public key's 32-byte x coordinate, unpadded base64url.
+              y:
+                type: string
+                description: The public key's 32-byte y coordinate, unpadded base64url.
+    WorkloadIssuerMetadata:
+      type: object
+      additionalProperties: false
+      required: [issuer, jwks_uri]
+      properties:
+        issuer:
+          type: string
+          format: uri
+        jwks_uri:
+          type: string
+          format: uri
     WalletSiwaNonceResponse:
       type: object
       required: [code, data]

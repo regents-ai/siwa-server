@@ -127,6 +127,9 @@ mix phx.server
 | `/api/shared/siwa/audience?origin=` | GET | The audience an agent signs in for at one exact origin. See [Audience lookup](#audience-lookup). |
 | `/api/shared/siwa/hello-card` | POST | An agent's hello card from a Regent site it is paired on. See [Hello card](#hello-card). |
 | `/.well-known/jwks.json` | GET | The public keys hello cards are signed with. |
+| `/api/shared/siwa/workload-grant` | POST | An agent's Workload Authorization Grant for one outside authorization server. See [Workload grant](#workload-grant). |
+| `/.well-known/workload-jwks.json` | GET | The public keys workload grants are signed with. |
+| `/issuers/eip155/{chain}/{address}/.well-known/openid-configuration` | GET | One agent's workload issuer metadata. |
 | `/site/siwa-site.mjs` | GET | The example check for a site, in one dependency-free Node file; `/websites.md` walks through it. |
 | `/site/siwa-site.d.mts` | GET | TypeScript declarations for that file's `checkAgent`. |
 | `/site/siwa_site.py` | GET | The same example check in one dependency-free Python file (3.11 or newer). |
@@ -354,6 +357,73 @@ Both agent clients get and show cards: `hello-card SITE` asks for one from the s
 paired on and keeps it in `<home>/cards/<audience>.json`, and `request ... --hello-card SITE`
 sends the kept card from that site. With no card kept, or an expired one, the client refuses
 and sends nothing; it never gets a card on its own.
+
+## Workload grant
+
+A workload grant is a short signed pass this server gives an agent for one outside service: a
+Workload Authorization Grant
+([draft-carleton-workload-authz-grant-02](https://www.ietf.org/archive/id/draft-carleton-workload-authz-grant-02.txt)).
+The agent sends it to that service's authorization server as an RFC 7523 JWT bearer grant,
+and the authorization server checks it against this server's published keys and gives the
+agent an access token. Nothing is stored here.
+
+**One issuer per agent.** Each agent is its own issuer,
+`<this server's URL>/issuers/eip155/<chain id>/<address in lowercase hex>`, for example
+`https://siwa.regents.sh/issuers/eip155/8453/0xabc...`. An authorization server that registers
+an issuer trusts exactly one agent, whatever `aud_tenant` that agent puts in its grants.
+
+**Getting one.** The agent sends a signed request to this server, with its host as the
+authority and the sign-in receipt it holds for any Regent site in `SIWA_WALLET_ORIGINS`:
+
+```http
+POST /api/shared/siwa/workload-grant
+content-type: application/json
+
+{"audience":"https://auth.example.com","audTenant":"acme-prod","scope":"tickets:read"}
+```
+
+`audience` is the authorization server's issuer: an `https://` URL with a host and no fragment,
+at most 255 bytes, copied into the grant as sent. `audTenant` (1 to 255 bytes) and `scope`
+(1 to 1000 bytes of RFC 6749 scope tokens separated by single spaces) are optional. No other
+field is accepted. The request is checked the way a hello card request is, and used up once.
+The answer, sent with `cache-control: no-store`:
+
+```json
+{"code":"workload_grant","data":{"grant":"eyJ...","issuer":"https://siwa.regents.sh/issuers/eip155/8453/0xabc...","subject":"eip155:8453:0xabc...","audience":"https://auth.example.com","expiresAt":"2026-12-11T12:01:00Z"}}
+```
+
+`grant` is a compact JWS, header exactly `{"alg":"ES256","typ":"oauth-wag+jwt","kid":"..."}`,
+with the claims `iss` (the agent's issuer), `sub` (the agent's subject), `aud` (the audience),
+`iat`, `nbf` (the same), `exp` (60 seconds later), `jti` (16 random bytes, unpadded base64url),
+and `scope` and `aud_tenant` only when asked for. `iss` and `sub` always come from the signed
+request, never from the body. The log has each grant's `jti`, the audience's host and the
+subject, never the grant or the tenant value. Grants are limited to 60 a minute per calling
+computer.
+
+| Status | Code | When |
+| --- | --- | --- |
+| 400 | `invalid_request` | The body is not exactly `audience` with optional `audTenant` and `scope`, or a value breaks its rule. |
+| 401 | `http_headers_missing`, `http_signature_invalid`, `receipt_invalid`, ... | The signed request does not check out, as `http-verify` would say: for example it is unsigned or was addressed to another host. |
+| 409 | `request_replayed` | The signed request was already used. |
+| 429 | `rate_limited` | Over 60 a minute from one computer; `retry-after` says when to try again. |
+| 503 | `workload_grant_not_configured` | `SIWA_GRANT_KEYS` is not set on this server. |
+
+**Keys and metadata.** Both are plain GETs, with no sign-in, and may be cached for five
+minutes:
+
+- `GET /.well-known/workload-jwks.json` lists each key in `SIWA_GRANT_KEYS` as a public P-256
+  JWK (`kty` `EC`, `crv` `P-256`, `x`, `y`, `use` `sig`, `alg` `ES256`, `kid`), the signing key
+  first. `kid` is the key's RFC 7638 thumbprint. While no key is set, the list is empty.
+  Hello card keys stay at `/.well-known/jwks.json`, unchanged.
+- `GET <issuer>/.well-known/openid-configuration` answers exactly `issuer`, the same string as
+  that agent's grants' `iss`, and `jwks_uri`, the key set above. It answers for any
+  well-formed agent address, reading nothing; a chain id that is not a positive decimal
+  number or an address that is not lowercase `0x` and 40 hex characters answers
+  `404 workload_issuer_not_found`.
+
+To change keys, add the new one second, wait five minutes, swap them so it signs, and drop the
+old one five minutes after that, when every receiver has read the new set and the last grant
+the old key signed has expired.
 
 ## Control API
 
@@ -632,6 +702,7 @@ with `fly secrets set`, never in `fly.toml`.
 | `SIWA_HOSTED_SIGNERS` | unset | Each site's own key for hosted signing (Patchbay's ChatGPT app, Keyfleet's Claude connector and ChatGPT app, the template's and Chainagent's Claude connectors), as `site=key` pairs. Unset lets no site sign. |
 | `SIWA_WALLET_ORIGINS` | unset | Approved `audience=origin` pairs for wallet sign-in, comma separated; an audience may repeat with more origins. Unset disables it. |
 | `SIWA_CARD_KEYS` | unset | Secret. One or two Ed25519 keys for [hello cards](#hello-card), comma separated, each 32 random bytes as unpadded base64url, for example `fly secrets set SIWA_CARD_KEYS="$(elixir -e 'IO.write(Base.url_encode64(:crypto.strong_rand_bytes(32), padding: false))')"`. The first signs; both are published. Unset turns hello cards off. |
+| `SIWA_GRANT_KEYS` | unset | Secret. One or two P-256 private keys for [workload grants](#workload-grant), comma separated, each the 32-byte scalar as unpadded base64url, for example `elixir -e '{_, k} = :crypto.generate_key(:ecdh, :secp256r1); IO.puts("SIWA_GRANT_KEYS=" <> Base.url_encode64(<<:binary.decode_unsigned(k)::256>>, padding: false))' \| fly secrets import -a siwa-server`, which never prints the key. The first signs; both are published at `/.well-known/workload-jwks.json`. Unset turns workload grants off. |
 | `SIWA_CARD_PQ_KEYS` | unset | Secret. One or two ML-DSA-65 key pairs, comma separated, each `<public>.<private>` as unpadded base64url. The first signs beside the Ed25519 key; both are published at `/.well-known/jwks.json`. Unset leaves hello cards and read leases on Ed25519 alone. |
 | `SIWA_ALLOW_KEYLESS_VERIFY` | `true` | `false` makes every audience in `SIWA_WALLET_ORIGINS` send its site's server key with each verification; one without it is refused with `401 site_key_required`. The Fly deployment sets `false`. |
 | `SIWA_CLEANUP_BATCH_SIZE` | `1000` | Expired nonce, replay and activity rows removed per batch. A sweep runs once a minute and repeats batches until one comes back short, at most 20 for each kind. |

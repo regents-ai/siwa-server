@@ -19,8 +19,9 @@ defmodule SiwaServer.Siwa.HttpVerifier do
       way in without a key, until those sites move to keys. A customer's site
       is refused here: its audience needs its key.
 
-  An agent's own request to this server, for a hello card, is checked by
-  `verify_own/2` with the same library call, its authority this server's host.
+  An agent's own request to this server, for a hello card or a workload grant,
+  is checked by `verify_own/2` with the same library call, its authority this
+  server's host.
 
   Both check the request body once, against the contract: method, absolute
   path, the host the site received it at as `authority`, string headers (names
@@ -395,9 +396,9 @@ defmodule SiwaServer.Siwa.HttpVerifier do
 
   @doc """
   Verifies a request an agent sent to this server itself, signed with its
-  receipt for `audience` (`SiwaServerWeb.HelloCardController`). Only this
-  server's own host, from its configured URL (`PHX_HOST`), is accepted as the
-  signed authority. The request is the shape `cast/1` makes, built from the
+  receipt for `audience` (`SiwaServerWeb.HelloCardController`,
+  `SiwaServerWeb.WorkloadGrantController`). Only this server's own host, from
+  its configured URL (`PHX_HOST`), is accepted as the signed authority. The request is the shape `cast/1` makes, built from the
   connection instead of a site's body. The answer is the agent's subject,
   `eip155:<chain id>:<address>`.
   """

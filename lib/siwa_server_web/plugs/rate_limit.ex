@@ -95,6 +95,7 @@ defmodule SiwaServerWeb.Plugs.RateLimit do
   defp client_key(conn, :siwa_control_session), do: "control-session:#{client_ip(conn)}"
   defp client_key(conn, :siwa_audience), do: "audience:#{client_ip(conn)}"
   defp client_key(conn, :siwa_hello_card), do: "hello-card:#{client_ip(conn)}"
+  defp client_key(conn, :siwa_workload_grant), do: "workload-grant:#{client_ip(conn)}"
   defp client_key(conn, :siwa_daily_stats), do: "daily-stats:#{client_ip(conn)}"
 
   defp client_key(conn, _name) do

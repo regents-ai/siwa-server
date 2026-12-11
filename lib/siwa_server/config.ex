@@ -16,6 +16,8 @@ defmodule SiwaServer.Config do
   # Labels of at most 63 characters; the last starts with a letter, so no host is a number.
   @origin_regex ~r/\Ahttps:\/\/(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)*[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?\z/
   @local_origin_regex ~r/\Ahttp:\/\/localhost:[1-9][0-9]{0,4}\z/
+  # The order of the P-256 group (SEC 2, secp256r1 `n`): a private key is below it.
+  @p256_order 0xFFFFFFFF00000000FFFFFFFFFFFFFFFFBCE6FAADA7179E84F3B9CAC2FC632551
 
   def base_rpc_url, do: env_url("BASE_RPC_URL")
   def ethereum_rpc_url, do: env_url("ETHEREUM_RPC_URL")
@@ -195,6 +197,46 @@ defmodule SiwaServer.Config do
     end
 
     seeds
+  end
+
+  @doc """
+  The Workload Authorization Grant signing keys (`SiwaServer.WorkloadGrant`),
+  each a 32-byte P-256 private key: the first signs and every one is published.
+  None while `SIWA_GRANT_KEYS` is unset, and workload grants are then off.
+  """
+  @spec grant_keys() :: [<<_::256>>]
+  def grant_keys, do: Keyword.fetch!(siwa(), :grant_keys)
+
+  @doc """
+  Parses `SIWA_GRANT_KEYS`: one or two different P-256 private keys, comma
+  separated, each the 32-byte scalar (from 1 to the curve order less one) as
+  unpadded base64url in its one spelling. Unset or empty is none. The error
+  never repeats the value, since it is secret.
+  """
+  @spec grant_keys!(String.t() | nil) :: [<<_::256>>]
+  def grant_keys!(nil), do: []
+
+  def grant_keys!(value) do
+    keys =
+      value
+      |> entries()
+      |> Enum.map(fn entry ->
+        with {:ok, <<scalar::256>> = key} <- Base.url_decode64(entry, padding: false),
+             ^entry <- Base.url_encode64(key, padding: false),
+             true <- scalar > 0 and scalar < @p256_order do
+          key
+        else
+          _malformed ->
+            raise ArgumentError,
+                  "SIWA_GRANT_KEYS entries must each be a P-256 private key, 32 bytes as unpadded base64url"
+        end
+      end)
+
+    unless length(keys) in 1..2 and Enum.uniq(keys) == keys do
+      raise ArgumentError, "SIWA_GRANT_KEYS must hold one or two different keys"
+    end
+
+    keys
   end
 
   @doc """

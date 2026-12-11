@@ -17,6 +17,11 @@ defmodule Mix.Tasks.SiwaServer.ContractCheck do
     {"GET", "/.well-known/jwks.json"} => MapSet.new(~w(200)),
     {"POST", "/api/shared/siwa/hello-card"} =>
       MapSet.new(~w(200 400 401 404 409 413 415 429 500 502 503)),
+    {"POST", "/api/shared/siwa/workload-grant"} =>
+      MapSet.new(~w(200 400 401 409 413 415 429 500 502 503)),
+    {"GET", "/.well-known/workload-jwks.json"} => MapSet.new(~w(200)),
+    {"GET", "/issuers/eip155/{chain}/{address}/.well-known/openid-configuration"} =>
+      MapSet.new(~w(200 404)),
     {"POST", "/api/shared/siwa/http-verify"} =>
       MapSet.new(~w(200 400 401 402 403 409 413 415 429 500 502 503)),
     {"GET", "/api/shared/siwa/lease-state"} => MapSet.new(~w(200 401 429 503)),

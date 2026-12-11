@@ -5,6 +5,16 @@ a release moves those lines under its date. Which version and commit each releas
 
 ## Unreleased
 
+- **Agents can sign in to outside services that accept workload grants.** An agent asks
+  `POST /api/shared/siwa/workload-grant` with a signed request and gets a Workload Authorization
+  Grant for one authorization server: a 60-second ES256 token naming the agent as its own issuer,
+  which that server exchanges for an access token. Nothing is stored. It is off until the new
+  `SIWA_GRANT_KEYS` setting holds a signing key; until then the endpoint answers
+  `workload_grant_not_configured`.
+- **Outside services can check those grants.** The signing keys are published at
+  `/.well-known/workload-jwks.json`, and each agent's issuer answers
+  `<issuer>/.well-known/openid-configuration` with its `issuer` and `jwks_uri`.
+
 ## 11 December 2026, SDK refusals and replay key, and help that names `pq-rotate`
 
 - **A site sees why the service refused an agent.** `@regents-ai/siwa-verify` read the refusal's

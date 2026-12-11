@@ -48,7 +48,14 @@ defmodule SiwaServerWeb.HelloCardController do
       {:error,
        {400, "invalid_request", "the body must be {\"pairedOn\": \"<site>\"} and nothing else"}}
 
-  defp signed_request(conn) do
+  @doc """
+  An agent's own signed request to this server, from the connection, as
+  `HttpVerifier.verify_own/2` takes it; also used for workload grants
+  (`SiwaServerWeb.WorkloadGrantController`).
+  """
+  @spec signed_request(Plug.Conn.t()) ::
+          {:ok, map()} | {:error, {400, String.t(), String.t()}}
+  def signed_request(conn) do
     forwarded = Siwa.ContractV3.forwarded_headers()
 
     with {:ok, headers} <- unique_forwarded_headers(conn.req_headers, forwarded) do
