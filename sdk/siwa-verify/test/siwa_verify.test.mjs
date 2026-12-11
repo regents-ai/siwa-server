@@ -388,3 +388,102 @@ test("hybrid_both & pq_only: verifies ML-DSA-65 + secp256k1 locally, refuses dow
   assert.equal(verifyCalls, 2);
   assert.equal(r5.agent.verifiedLocally, false);
 });
+
+test("first syncLeaseState eagerly evicts pre-cached leases with stale policyVersion or blocked subject", async () => {
+  const wallet = generateWallet();
+  const edKey = generateEd25519Jwk();
+  const nowSec = Math.floor(Date.now() / 1000);
+  const subject = `eip155:8453:${wallet.address}`;
+  let verifyCalls = 0;
+
+  const mockFetch = async (url) => {
+    if (url.endsWith("/.well-known/jwks.json")) {
+      return new Response(JSON.stringify({ keys: [edKey.jwk] }), { status: 200 });
+    }
+    if (url.endsWith("/api/shared/siwa/lease-state")) {
+      return new Response(
+        JSON.stringify({
+          data: {
+            siteId: "site_first_sync",
+            audience: "demo",
+            policyVersion: "pv_2",
+            policies: {},
+            blockedSubjects: [],
+            blockedHumans: [],
+            leaseSeconds: 60,
+          },
+        }),
+        { status: 200 },
+      );
+    }
+    if (url.endsWith("/api/shared/siwa/http-verify")) {
+      verifyCalls += 1;
+      const expSec = nowSec + 60;
+      const version = verifyCalls === 1 ? "pv_1" : "pv_2";
+      const leaseToken = signEd25519Jws(edKey, "siwa-read-lease+jws", {
+        iss: "https://siwa.regents.sh",
+        siteId: "site_first_sync",
+        aud: "demo",
+        authority: "site.example",
+        sub: subject,
+        walletAddress: wallet.address,
+        keyId: wallet.address,
+        chainId: 8453,
+        receiptJti: "jti_first",
+        effectivePolicy: "ecc_only",
+        policyVersion: version,
+        iat: nowSec,
+        exp: expSec,
+      });
+      return new Response(
+        JSON.stringify({
+          code: "http_envelope_valid",
+          data: {
+            verified: true,
+            subject,
+            walletAddress: wallet.address,
+            keyId: wallet.address,
+            chainId: 8453,
+            verificationMethod: "eoa_recovery",
+            effectivePolicy: "ecc_only",
+            policyVersion: version,
+            leaseExpiresAt: new Date(expSec * 1000).toISOString(),
+            leaseToken,
+            agentRegistration: null,
+            agentBook: null,
+            principal: { kind: "wallet", wallet_address: wallet.address, chain_id: 8453, audience: "demo" },
+          },
+        }),
+        { status: 200 },
+      );
+    }
+    throw new Error(`Unexpected URL: ${url}`);
+  };
+
+  const verifier = createSiwaVerifier({
+    key: "siwa_sk_first_sync",
+    serviceUrl: "https://siwa.regents.sh",
+    fetch: mockFetch,
+  });
+
+  // 1. Populate lease cache BEFORE any syncLeaseState() has run (policySnapshot === null).
+  const req1 = buildSignedRequest({ wallet, url: "https://site.example/api/fs1", created: nowSec });
+  const r1 = await verifier.checkAgent(req1, { readOnly: true });
+  assert.equal(r1.agent.verifiedLocally, false);
+  assert.equal(verifyCalls, 1);
+
+  // 2. First syncLeaseState() reports policyVersion pv_2; must eagerly evict pv_1 lease.
+  await verifier.syncLeaseState();
+
+  // 3. Next read MUST miss the evicted cache and re-verify remotely (getting pv_2).
+  const req2 = buildSignedRequest({ wallet, url: "https://site.example/api/fs2", created: nowSec });
+  const r2 = await verifier.checkAgent(req2, { readOnly: true });
+  assert.equal(verifyCalls, 2);
+  assert.equal(r2.agent.verifiedLocally, false);
+
+  // 4. Subsequent read under pv_2 verifies locally!
+  const req3 = buildSignedRequest({ wallet, url: "https://site.example/api/fs3", created: nowSec });
+  const r3 = await verifier.checkAgent(req3, { readOnly: true });
+  assert.equal(verifyCalls, 2);
+  assert.equal(r3.agent.verifiedLocally, true);
+});

@@ -206,12 +206,17 @@ export function createSiwaVerifier(config = {}) {
       };
       const prevVersion = policySnapshot?.policyVersion;
       policySnapshot = next;
-      // Immediately evict any lease whose subject/human is now blocked or whose policyVersion drifted.
-      if (prevVersion && prevVersion !== next.policyVersion) {
-        for (const [k, entry] of leaseCache) {
-          if (entry.policyVersion !== next.policyVersion) {
-            leaseCache.delete(k);
-          }
+      // Immediately evict any lease whose subject/human is now blocked or whose
+      // policyVersion drifted (including on the very first policy sync when
+      // prevVersion was undefined).
+      const versionChanged = prevVersion !== next.policyVersion;
+      for (const [k, entry] of leaseCache) {
+        const subjectBlocked =
+          entry.subject && next.blockedSubjects.has(String(entry.subject).toLowerCase());
+        const humanBlocked =
+          entry.agentBook?.humanId && next.blockedHumans.has(String(entry.agentBook.humanId));
+        if (subjectBlocked || humanBlocked || (versionChanged && entry.policyVersion !== next.policyVersion)) {
+          leaseCache.delete(k);
         }
       }
       return next;
