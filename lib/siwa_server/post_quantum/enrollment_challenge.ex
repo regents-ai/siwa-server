@@ -15,6 +15,7 @@ defmodule SiwaServer.PostQuantum.EnrollmentChallenge do
     field :chain_id, :integer
     field :pq_key_id, :string
     field :algorithm, :string, default: "mldsa65"
+    field :kind, :string, default: "enroll"
     field :public_key, :binary
     field :nonce, :string
     field :canonical_message, :string

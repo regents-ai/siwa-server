@@ -17,7 +17,7 @@ defmodule SiwaServer.PostQuantum.Lifecycle do
   import Ecto.Query
 
   alias SiwaServer.{Ethereum, Repo}
-  alias SiwaServer.PostQuantum.{Credential, Credentials, EnrollmentChallenge}
+  alias SiwaServer.PostQuantum.{Credential, Credentials, EnrollmentChallenge, SubjectPolicy}
   alias SiwaServer.Siwa.Challenge
 
   @algorithm "mldsa65"
@@ -37,6 +37,7 @@ defmodule SiwaServer.PostQuantum.Lifecycle do
   def status(params) when is_map(params) do
     with {:ok, req} <- cast_status_query(params) do
       active = Credentials.active_for_subject(req.subject)
+      subject_policy = Credentials.subject_high_water_policy(req.subject)
 
       revoked_count =
         Repo.aggregate(
@@ -51,7 +52,7 @@ defmodule SiwaServer.PostQuantum.Lifecycle do
            "subject" => req.subject,
            "walletAddress" => req.wallet_address,
            "chainId" => req.chain_id,
-           "effectivePolicy" => high_water_policy(active),
+           "effectivePolicy" => effective_high_water_policy(active, subject_policy),
            "activeCredentials" => Enum.map(active, &serialize_credential/1),
            "revokedCount" => revoked_count
          }
@@ -76,6 +77,7 @@ defmodule SiwaServer.PostQuantum.Lifecycle do
       expires_at = DateTime.add(issued_at, @challenge_ttl_seconds)
       nonce = :crypto.strong_rand_bytes(16) |> Base.encode16(case: :lower)
       message = build_rotate_message(req, current, nonce, issued_at, expires_at)
+      subject_policy = Credentials.subject_high_water_policy(req.subject)
 
       challenge =
         Repo.insert!(
@@ -85,6 +87,7 @@ defmodule SiwaServer.PostQuantum.Lifecycle do
             chain_id: req.chain_id,
             pq_key_id: req.new_pq_key_id,
             algorithm: @algorithm,
+            kind: "rotate",
             public_key: req.new_public_key,
             nonce: nonce,
             canonical_message: message,
@@ -108,7 +111,7 @@ defmodule SiwaServer.PostQuantum.Lifecycle do
            "message" => challenge.canonical_message,
            "newPqSigningPrefix" => @rotate_new_prefix,
            "currentPqSigningPrefix" => @rotate_current_prefix,
-           "eccRequired" => high_water_policy(active) != "pq_only",
+           "eccRequired" => effective_high_water_policy(active, subject_policy) != "pq_only",
            "issuedAt" => DateTime.to_iso8601(challenge.issued_at),
            "expiresAt" => DateTime.to_iso8601(challenge.expiration_time)
          }
@@ -147,7 +150,13 @@ defmodule SiwaServer.PostQuantum.Lifecycle do
              req.current_pq_signature,
              current.public_key
            ),
-         :ok <- verify_required_ecc(challenge, active, req.message, req.ecc_signature),
+         :ok <-
+           verify_required_ecc(
+             challenge,
+             effective_policy_for(req.subject, active),
+             req.message,
+             req.ecc_signature
+           ),
          {:ok, {created, revoked_previous?}} <-
            commit_rotate(challenge, current, active, req.revoke_previous) do
       {:ok,
@@ -201,7 +210,7 @@ defmodule SiwaServer.PostQuantum.Lifecycle do
            "nonce" => challenge.nonce,
            "message" => challenge.canonical_message,
            "pqSigningPrefix" => @revoke_prefix,
-           "eccRequired" => high_water_policy(active) != "pq_only",
+           "eccRequired" => effective_policy_for(req.subject, active) != "pq_only",
            "issuedAt" => DateTime.to_iso8601(challenge.issued_at),
            "expiresAt" => DateTime.to_iso8601(challenge.expiration_time)
          }
@@ -237,7 +246,13 @@ defmodule SiwaServer.PostQuantum.Lifecycle do
            find_authorizing_cred(active, req.authorizing_pq_key_id, target.pq_key_id),
          :ok <-
            verify_pq_sig(@revoke_prefix, req.message, req.pq_signature, authorizer.public_key),
-         :ok <- verify_required_ecc(challenge, active, req.message, req.ecc_signature),
+         :ok <-
+           verify_required_ecc(
+             challenge,
+             effective_policy_for(req.subject, active),
+             req.message,
+             req.ecc_signature
+           ),
          {:ok, revoked_at} <- commit_revoke(challenge, req.subject, target.id) do
       {:ok,
        %{
@@ -264,7 +279,8 @@ defmodule SiwaServer.PostQuantum.Lifecycle do
          {:ok, req} <- cast_policy_challenge(params),
          {:ok, active} <- require_active_creds(req.subject),
          {:ok, cred} <- find_active_cred(active, req.pq_key_id),
-         :ok <- ensure_monotonic_upgrade(high_water_policy(active), req.target_policy) do
+         current_policy = effective_policy_for(req.subject, active),
+         :ok <- ensure_monotonic_upgrade(current_policy, req.target_policy) do
       scope = policy_scope(req.chain_id, req.wallet_address, cred.pq_key_id, req.target_policy)
 
       challenge =
@@ -280,7 +296,7 @@ defmodule SiwaServer.PostQuantum.Lifecycle do
          "data" => %{
            "subject" => req.subject,
            "pqKeyId" => cred.pq_key_id,
-           "currentPolicy" => high_water_policy(active),
+           "currentPolicy" => current_policy,
            "targetPolicy" => req.target_policy,
            "nonce" => challenge.nonce,
            "message" => challenge.canonical_message,
@@ -310,9 +326,10 @@ defmodule SiwaServer.PostQuantum.Lifecycle do
          :ok <- Challenge.current(challenge, req.message),
          {:ok, active} <- require_active_creds(req.subject),
          {:ok, cred} <- find_active_cred(active, req.pq_key_id),
-         :ok <- ensure_monotonic_upgrade(high_water_policy(active), req.target_policy),
+         current_policy = effective_policy_for(req.subject, active),
+         :ok <- ensure_monotonic_upgrade(current_policy, req.target_policy),
          :ok <- verify_pq_sig(@policy_prefix, req.message, req.pq_signature, cred.public_key),
-         :ok <- verify_required_ecc(challenge, active, req.message, req.ecc_signature),
+         :ok <- verify_required_ecc(challenge, current_policy, req.message, req.ecc_signature),
          {:ok, updated_count} <- commit_policy_upgrade(challenge, req.subject, req.target_policy) do
       {:ok,
        %{
@@ -335,15 +352,25 @@ defmodule SiwaServer.PostQuantum.Lifecycle do
 
   defp commit_rotate(challenge, current, active, revoke_previous?) do
     now = DateTime.utc_now() |> DateTime.truncate(:second)
-    policy = high_water_policy(active)
-    alg_version = active |> Enum.map(& &1.alg_version) |> Enum.max(fn -> 1 end)
 
     Repo.transact(fn ->
-      with :ok <- consume_enrollment_challenge(challenge),
+      locked_policy = lock_subject_policy(challenge.subject, active)
+      current_active = Credentials.active_for_subject(challenge.subject)
+      policy = effective_high_water_policy(current_active, locked_policy.high_water_policy)
+      alg_version = current_active |> Enum.map(& &1.alg_version) |> Enum.max(fn -> 1 end)
+
+      with :ok <- ensure_current_still_active(current_active, current.id),
+           :ok <- consume_enrollment_challenge(challenge),
            {:ok, created} <- insert_rotated_credential(challenge, policy, alg_version, now) do
         {:ok, {created, maybe_revoke_previous(current.id, revoke_previous?, now)}}
       end
     end)
+  end
+
+  defp ensure_current_still_active(active, current_id) do
+    if Enum.any?(active, &(&1.id == current_id)),
+      do: :ok,
+      else: {:error, {404, "pq_credential_not_found", "active PQ credential not found"}}
   end
 
   defp maybe_revoke_previous(_current_id, false, _now), do: false
@@ -384,6 +411,8 @@ defmodule SiwaServer.PostQuantum.Lifecycle do
     now = DateTime.utc_now() |> DateTime.truncate(:second)
 
     Repo.transact(fn ->
+      _locked_policy = lock_subject_policy(subject, Credentials.active_for_subject(subject))
+
       # Lock all active credentials for this subject to guarantee another active key survives.
       active_ids =
         Repo.all(
@@ -427,7 +456,15 @@ defmodule SiwaServer.PostQuantum.Lifecycle do
     now = DateTime.utc_now() |> DateTime.truncate(:second)
 
     Repo.transact(fn ->
-      with :ok <- consume_siwa_challenge(challenge) do
+      locked_policy = lock_subject_policy(subject, Credentials.active_for_subject(subject))
+
+      with :ok <- ensure_monotonic_upgrade(locked_policy.high_water_policy, target_policy),
+           :ok <- consume_siwa_challenge(challenge) do
+        Repo.update_all(
+          from(p in SubjectPolicy, where: p.subject == ^subject),
+          set: [high_water_policy: target_policy, updated_at: now]
+        )
+
         {count, _} =
           Repo.update_all(
             from(c in Credential, where: c.subject == ^subject and is_nil(c.revoked_at)),
@@ -439,13 +476,45 @@ defmodule SiwaServer.PostQuantum.Lifecycle do
     end)
   end
 
+  defp lock_subject_policy(subject, active) do
+    case Repo.one(
+           from(p in SubjectPolicy, where: p.subject == ^subject, lock: "FOR UPDATE"),
+           log: false
+         ) do
+      %SubjectPolicy{} = policy ->
+        policy
+
+      nil ->
+        seed =
+          case high_water_policy(active) do
+            "pq_only" -> "pq_only"
+            _other -> "hybrid_both"
+          end
+
+        now = DateTime.utc_now() |> DateTime.truncate(:second)
+
+        Repo.insert_all(
+          SubjectPolicy,
+          [%{subject: subject, high_water_policy: seed, inserted_at: now, updated_at: now}],
+          on_conflict: :nothing,
+          conflict_target: [:subject],
+          log: false
+        )
+
+        Repo.one!(
+          from(p in SubjectPolicy, where: p.subject == ^subject, lock: "FOR UPDATE"),
+          log: false
+        )
+    end
+  end
+
   # Fixed SQL with bound parameters, matching Credentials.consume_challenge/1.
   # sobelow_skip ["SQL.Query"]
   defp consume_enrollment_challenge(challenge) do
     query = """
     WITH consumed AS (
       DELETE FROM pq_enrollment_challenges
-      WHERE id = $1 AND nonce = $2 AND subject = $3 AND pq_key_id = $4
+      WHERE id = $1 AND nonce = $2 AND subject = $3 AND pq_key_id = $4 AND kind = 'rotate'
         AND expiration_time > (clock_timestamp() AT TIME ZONE 'UTC')
       RETURNING expiration_time
     )
@@ -501,21 +570,26 @@ defmodule SiwaServer.PostQuantum.Lifecycle do
     _ -> {:error, {401, "pq_signature_invalid", "ML-DSA-65 signature did not verify"}}
   end
 
-  defp verify_required_ecc(_challenge, active, _message, nil) do
-    if high_water_policy(active) == "pq_only",
+  defp verify_required_ecc(_challenge, effective_policy, _message, nil) do
+    if effective_policy == "pq_only",
       do: :ok,
       else:
         {:error,
          {400, "invalid_request", "ecc_signature is required while policy is hybrid_both"}}
   end
 
-  defp verify_required_ecc(challenge, _active, message, ecc_sig) do
+  defp verify_required_ecc(challenge, _effective_policy, message, ecc_sig) do
     case Ethereum.verify_signature(challenge.address, message, ecc_sig, challenge.chain_id) do
       {:ok, _method} ->
         :ok
 
       {:error, :signature_invalid} ->
         {:error, {401, "signature_invalid", "classical wallet signature does not match wallet"}}
+
+      {:error, :rpc_bulkhead_saturated} ->
+        {:error,
+         {503, "rpc_verification_saturated",
+          "wallet signature verification capacity temporarily saturated; retry shortly"}}
 
       {:error, {:lookup_failed, reason}} ->
         {:error,
@@ -621,7 +695,7 @@ defmodule SiwaServer.PostQuantum.Lifecycle do
   defp fetch_rotate_challenge(req) do
     case Repo.get_by(
            EnrollmentChallenge,
-           [subject: req.subject, pq_key_id: req.new_pq_key_id, nonce: req.nonce],
+           [subject: req.subject, pq_key_id: req.new_pq_key_id, nonce: req.nonce, kind: "rotate"],
            log: false
          ) do
       nil ->
@@ -629,6 +703,21 @@ defmodule SiwaServer.PostQuantum.Lifecycle do
 
       ch ->
         {:ok, Map.put(ch, :address, ch.wallet_address)}
+    end
+  end
+
+  defp effective_policy_for(subject, active) do
+    effective_high_water_policy(active, Credentials.subject_high_water_policy(subject))
+  end
+
+  defp effective_high_water_policy(active, subject_policy) do
+    policies =
+      Enum.map(active, & &1.policy) ++
+        if(is_binary(subject_policy), do: [subject_policy], else: [])
+
+    case policies do
+      [] -> "ecc_only"
+      list -> Enum.max_by(list, &Map.fetch!(@policy_ranks, &1))
     end
   end
 

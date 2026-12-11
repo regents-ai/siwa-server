@@ -186,7 +186,7 @@ if prod? do
 
   database_config =
     if System.get_env("SIWA_RELEASE_COMMAND") == "migrate" do
-      migration_url = env_value.("MIGRATION_DATABASE_URL", nil) || required_env.("DATABASE_URL")
+      migration_url = required_env.("MIGRATION_DATABASE_URL")
       SiwaServer.DatabaseConfig.release_config!(migration_url, maybe_ipv6)
     else
       database_url = required_env.("DATABASE_URL")

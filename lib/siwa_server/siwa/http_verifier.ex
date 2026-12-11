@@ -78,7 +78,8 @@ defmodule SiwaServer.Siwa.HttpVerifier do
     HelloCard,
     PostQuantum,
     RateLimiter,
-    Repo
+    Repo,
+    RpcBulkhead
   }
 
   alias SiwaServer.Customers.{Site, SiteAgent, SiteDailyStat, SiteVerificationEvent}
@@ -479,7 +480,7 @@ defmodule SiwaServer.Siwa.HttpVerifier do
          :ok <- ensure_base_headers(headers, body_digest),
          :ok <- ensure_authority(request.authority, authorities),
          {:ok, claims} <- verify_wallet_receipt(headers, secret, audience, wallet_audiences),
-         {:ok, active_creds} <- load_active_pq_credentials(subject(claims)) do
+         {:ok, {active_creds, subject_policy}} <- load_pq_state(subject(claims)) do
       ctx = %{
         body_digest: body_digest,
         secret: secret,
@@ -490,12 +491,12 @@ defmodule SiwaServer.Siwa.HttpVerifier do
         replay_store: replay_store
       }
 
-      dispatch_auth(request, ctx, active_creds)
+      dispatch_auth(request, ctx, active_creds, subject_policy)
     end
   end
 
-  defp dispatch_auth(request, ctx, active_creds) do
-    if active_creds == [] and not pq_request?(request.headers) do
+  defp dispatch_auth(request, ctx, active_creds, subject_policy) do
+    if active_creds == [] and is_nil(subject_policy) and not pq_request?(request.headers) do
       verify_v2(
         request,
         ctx.secret,
@@ -510,6 +511,7 @@ defmodule SiwaServer.Siwa.HttpVerifier do
         ctx.body_digest,
         ctx.claims,
         active_creds,
+        subject_policy,
         ctx.authorities,
         ctx.replay_store
       )
@@ -517,15 +519,32 @@ defmodule SiwaServer.Siwa.HttpVerifier do
   end
 
   defp verify_v2(request, secret, audience, authorities, wallet_audiences, replay_store) do
+    base_opts = [
+      receipt_secret: secret,
+      audience: audience,
+      authorities: authorities,
+      wallet_audiences: wallet_audiences,
+      signature_tolerance_seconds: Config.http_signature_tolerance_seconds(),
+      replay_store: replay_store
+    ]
+
+    envelope = Map.take(request, [:method, :path, :authority, :headers, :body_digest])
+
+    case verify_v2_attempt(envelope, base_opts, %{}) do
+      {:error, :signature_lookup_failed} ->
+        RpcBulkhead.with_slot(fn ->
+          verify_v2_attempt(envelope, base_opts, Ethereum.chain_rpcs())
+        end)
+
+      other ->
+        other
+    end
+  end
+
+  defp verify_v2_attempt(envelope, base_opts, chain_rpcs) do
     case Siwa.RequestAuth.verify_authenticated_request(
-           Map.take(request, [:method, :path, :authority, :headers, :body_digest]),
-           receipt_secret: secret,
-           audience: audience,
-           authorities: authorities,
-           wallet_audiences: wallet_audiences,
-           signature_tolerance_seconds: Config.http_signature_tolerance_seconds(),
-           replay_store: replay_store,
-           chain_rpcs: Ethereum.chain_rpcs()
+           envelope,
+           Keyword.put(base_opts, :chain_rpcs, chain_rpcs)
          ) do
       {:ok, verified} ->
         {:ok, Map.merge(verified, %{effective_policy: :ecc_only, pq_key_id: nil, warnings: []})}
@@ -535,7 +554,15 @@ defmodule SiwaServer.Siwa.HttpVerifier do
     end
   end
 
-  defp verify_v3(request, body_digest, claims, active_creds, authorities, replay_store) do
+  defp verify_v3(
+         request,
+         body_digest,
+         claims,
+         active_creds,
+         subject_policy,
+         authorities,
+         replay_store
+       ) do
     headers = request.headers
     tolerance = Config.http_signature_tolerance_seconds()
 
@@ -543,22 +570,29 @@ defmodule SiwaServer.Siwa.HttpVerifier do
          :ok <- ensure_body_binding(headers, body_digest),
          :ok <- ensure_enrolled_creds(active_creds),
          {cred, high_water_policy, high_water_versions} <-
-           select_pq_credential(active_creds, headers),
+           select_pq_credential(active_creds, subject_policy, headers),
+         agent_policy =
+           Siwa.AlgorithmPolicy.effective_policy(
+             parse_policy_atom(cred && cred.policy),
+             high_water_policy
+           ),
          {:ok, verified} <-
-           Siwa.HybridRequestAuth.verify_request(
+           verify_v3_with_bulkhead(
              Map.take(request, [:method, :path, :authority, :headers]),
-             agent_policy: (cred && cred.policy) || high_water_policy,
+             agent_policy: agent_policy,
              high_water_policy: high_water_policy,
              high_water_alg_versions: high_water_versions,
              pq_public_key: cred && cred.public_key,
              expected_pq_key_id: cred && cred.pq_key_id,
+             expected_key_id: claims["key_id"],
              expected_wallet: claims["sub"],
              expected_chain_id: claims["chain_id"],
+             audience: claims["aud"],
+             body_digest: body_digest,
              authorities: authorities,
              registry: registry_for(cred),
              signature_tolerance_seconds: tolerance,
-             replay_store: replay_store,
-             chain_rpcs: Ethereum.chain_rpcs()
+             replay_store: replay_store
            ),
          :ok <- ensure_v3_lifetime_and_key_id(headers, verified.effective_policy, tolerance) do
       {:ok,
@@ -574,11 +608,28 @@ defmodule SiwaServer.Siwa.HttpVerifier do
     end
   end
 
+  defp verify_v3_with_bulkhead(envelope, base_opts) do
+    case Siwa.HybridRequestAuth.verify_request(envelope, Keyword.put(base_opts, :chain_rpcs, %{})) do
+      {:error, :signature_invalid} ->
+        RpcBulkhead.with_slot(fn ->
+          Siwa.HybridRequestAuth.verify_request(
+            envelope,
+            Keyword.put(base_opts, :chain_rpcs, Ethereum.chain_rpcs())
+          )
+        end)
+
+      other ->
+        other
+    end
+  end
+
   defp ensure_enrolled_creds([]), do: {:error, :pq_signature_invalid}
   defp ensure_enrolled_creds(_creds), do: :ok
 
-  defp load_active_pq_credentials(agent_subject) do
-    {:ok, PostQuantum.Credentials.active_for_subject(agent_subject)}
+  defp load_pq_state(agent_subject) do
+    {:ok,
+     {PostQuantum.Credentials.active_for_subject(agent_subject),
+      PostQuantum.Credentials.subject_high_water_policy(agent_subject)}}
   rescue
     _error in @database_faults ->
       {:error,
@@ -592,14 +643,16 @@ defmodule SiwaServer.Siwa.HttpVerifier do
       String.contains?(Map.get(headers, Siwa.Contract.signature_header(), ""), "sig2=")
   end
 
-  defp select_pq_credential(active_creds, headers) do
+  defp select_pq_credential(active_creds, subject_policy, headers) do
     presented_id = Map.get(headers, Siwa.ContractV3.pq_key_id_header())
     cred = Enum.find(active_creds, &(&1.pq_key_id == presented_id))
 
+    policies =
+      Enum.map(active_creds, &parse_policy_atom(&1.policy)) ++
+        if(is_binary(subject_policy), do: [parse_policy_atom(subject_policy)], else: [])
+
     high_water_policy =
-      active_creds
-      |> Enum.map(&parse_policy_atom(&1.policy))
-      |> Enum.max_by(&Map.fetch!(@policy_ranks, &1))
+      Enum.max_by(policies, &Map.fetch!(@policy_ranks, &1), fn -> :ecc_only end)
 
     high_water_versions =
       Enum.reduce(active_creds, %{}, fn c, acc ->
@@ -1103,6 +1156,13 @@ defmodule SiwaServer.Siwa.HttpVerifier do
 
   defp refusal({:error, {_status, _code, _message}} = error), do: error
   defp refusal({:error, {429, _code, _message, _retry_after_ms}} = error), do: error
+
+  defp refusal({:error, :rpc_bulkhead_saturated}) do
+    {:error,
+     {503, "rpc_verification_saturated",
+      "wallet signature verification capacity temporarily saturated; retry shortly"}}
+  end
+
   defp refusal({:error, reason}), do: {:error, map_shared_error(reason)}
 
   defp map_shared_error(reason) do

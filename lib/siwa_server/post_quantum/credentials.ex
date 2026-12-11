@@ -17,7 +17,7 @@ defmodule SiwaServer.PostQuantum.Credentials do
   import Ecto.Query
 
   alias SiwaServer.{Ethereum, Repo}
-  alias SiwaServer.PostQuantum.{Credential, EnrollmentChallenge}
+  alias SiwaServer.PostQuantum.{Credential, EnrollmentChallenge, SubjectPolicy}
 
   @algorithm "mldsa65"
   @public_key_bytes 1_952
@@ -94,6 +94,7 @@ defmodule SiwaServer.PostQuantum.Credentials do
   def issue_enrollment_challenge(params) when is_map(params) do
     with :ok <- ensure_runtime_ready(),
          {:ok, req} <- cast_challenge_request(params),
+         :ok <- ensure_subject_not_enrolled(req.subject),
          :ok <- ensure_key_not_enrolled(req.pq_key_id) do
       issued_at = DateTime.utc_now() |> DateTime.truncate(:second)
       expires_at = DateTime.add(issued_at, @enrollment_ttl_seconds)
@@ -108,6 +109,7 @@ defmodule SiwaServer.PostQuantum.Credentials do
             chain_id: req.chain_id,
             pq_key_id: req.pq_key_id,
             algorithm: @algorithm,
+            kind: "enroll",
             public_key: req.public_key,
             nonce: nonce,
             canonical_message: message,
@@ -190,6 +192,13 @@ defmodule SiwaServer.PostQuantum.Credentials do
       order_by: [desc: c.enrolled_at]
     )
     |> Repo.all(log: false)
+  end
+
+  @doc "Return the persisted monotonic high-water policy for `subject`, or `nil` if never enrolled."
+  @spec subject_high_water_policy(String.t()) :: String.t() | nil
+  def subject_high_water_policy(subject) when is_binary(subject) do
+    from(p in SubjectPolicy, where: p.subject == ^subject, select: p.high_water_policy)
+    |> Repo.one(log: false)
   end
 
   @doc "Delete up to `limit` expired PQ enrollment challenges."
@@ -347,6 +356,19 @@ defmodule SiwaServer.PostQuantum.Credentials do
 
   # --- Persistence helpers ---
 
+  defp ensure_subject_not_enrolled(subject) do
+    has_cred? = Repo.exists?(from(c in Credential, where: c.subject == ^subject), log: false)
+    has_policy? = Repo.exists?(from(p in SubjectPolicy, where: p.subject == ^subject), log: false)
+
+    if has_cred? or has_policy? do
+      {:error,
+       {409, "pq_already_enrolled",
+        "subject already has post-quantum credentials; use PQ-authorized rotation instead"}}
+    else
+      :ok
+    end
+  end
+
   defp ensure_key_not_enrolled(key_id) do
     case Repo.get_by(Credential, [pq_key_id: key_id], log: false) do
       nil ->
@@ -360,7 +382,7 @@ defmodule SiwaServer.PostQuantum.Credentials do
   defp fetch_challenge(req) do
     case Repo.get_by(
            EnrollmentChallenge,
-           [subject: req.subject, pq_key_id: req.pq_key_id, nonce: req.nonce],
+           [subject: req.subject, pq_key_id: req.pq_key_id, nonce: req.nonce, kind: "enroll"],
            log: false
          ) do
       nil ->
@@ -399,6 +421,11 @@ defmodule SiwaServer.PostQuantum.Credentials do
       {:error, :signature_invalid} ->
         {:error, {401, "signature_invalid", "classical wallet signature does not match wallet"}}
 
+      {:error, :rpc_bulkhead_saturated} ->
+        {:error,
+         {503, "rpc_verification_saturated",
+          "wallet signature verification capacity temporarily saturated; retry shortly"}}
+
       {:error, {:lookup_failed, reason}} ->
         {:error,
          {502, "signature_lookup_failed",
@@ -408,10 +435,25 @@ defmodule SiwaServer.PostQuantum.Credentials do
 
   defp consume_and_enroll(challenge) do
     Repo.transact(fn ->
-      with :ok <- consume_challenge(challenge) do
+      with :ok <- ensure_subject_not_enrolled(challenge.subject),
+           :ok <- insert_subject_policy(challenge.subject),
+           :ok <- consume_challenge(challenge) do
         insert_credential(challenge)
       end
     end)
+  end
+
+  defp insert_subject_policy(subject) do
+    case SubjectPolicy.create_changeset(%{subject: subject, high_water_policy: "hybrid_both"})
+         |> Repo.insert(log: false) do
+      {:ok, _policy} ->
+        :ok
+
+      {:error, %Ecto.Changeset{}} ->
+        {:error,
+         {409, "pq_already_enrolled",
+          "subject already has post-quantum credentials; use PQ-authorized rotation instead"}}
+    end
   end
 
   # Fixed SQL text with bound parameters; re-checks expiry via clock_timestamp().
@@ -420,7 +462,7 @@ defmodule SiwaServer.PostQuantum.Credentials do
     query = """
     WITH consumed AS (
       DELETE FROM pq_enrollment_challenges
-      WHERE id = $1 AND nonce = $2 AND subject = $3 AND pq_key_id = $4
+      WHERE id = $1 AND nonce = $2 AND subject = $3 AND pq_key_id = $4 AND kind = 'enroll'
         AND expiration_time > (clock_timestamp() AT TIME ZONE 'UTC')
       RETURNING expiration_time
     )

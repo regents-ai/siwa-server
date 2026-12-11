@@ -38,7 +38,7 @@ defmodule SiwaServer.DatabaseConfig do
       fly_mpg_options(database_url, host, socket_options)
       |> Keyword.put(:prepare, :unnamed)
     else
-      [url: database_url, socket_options: socket_options]
+      non_fly_options(database_url, host, socket_options)
     end
   end
 
@@ -48,7 +48,7 @@ defmodule SiwaServer.DatabaseConfig do
       direct_url = URI.to_string(%{uri | host: direct_host})
       fly_mpg_options(direct_url, direct_host, socket_options)
     else
-      [url: database_url, socket_options: socket_options]
+      non_fly_options(database_url, host, socket_options)
     end
   end
 
@@ -76,17 +76,39 @@ defmodule SiwaServer.DatabaseConfig do
       url: database_url,
       port: 5432,
       socket_options: ensure_ipv6(socket_options),
-      ssl: [
-        verify: :verify_peer,
-        # Read before the application loads castore into `cacerts_get/0`.
-        cacertfile: CAStore.file_path(),
-        server_name_indication: String.to_charlist(host),
-        customize_hostname_check: [
-          match_fun: :public_key.pkix_verify_hostname_match_fun(:https)
-        ]
+      ssl: tls_options(host)
+    ]
+  end
+
+  defp non_fly_options(database_url, host, socket_options) do
+    base = [url: database_url, socket_options: socket_options]
+
+    if local_host?(host) do
+      base
+    else
+      Keyword.put(base, :ssl, tls_options(host))
+    end
+  end
+
+  defp tls_options(host) do
+    sni_host = normalize_host(host)
+
+    [
+      verify: :verify_peer,
+      # Read before the application loads castore into `cacerts_get/0`.
+      cacertfile: CAStore.file_path(),
+      server_name_indication: String.to_charlist(sni_host),
+      customize_hostname_check: [
+        match_fun: :public_key.pkix_verify_hostname_match_fun(:https)
       ]
     ]
   end
+
+  defp local_host?(host) when is_binary(host) do
+    normalize_host(host) in ["localhost", "127.0.0.1", "::1", "[::1]"]
+  end
+
+  defp local_host?(_host), do: false
 
   defp direct_host!("pgbouncer." <> rest), do: "direct." <> rest
   defp direct_host!("direct." <> _rest = host), do: host

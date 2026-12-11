@@ -151,6 +151,11 @@ defmodule SiwaServer.Siwa.Challenge do
       {:error, :signature_invalid} ->
         {:error, {401, "signature_invalid", "signature does not match wallet"}}
 
+      {:error, :rpc_bulkhead_saturated} ->
+        {:error,
+         {503, "rpc_verification_saturated",
+          "wallet signature verification capacity temporarily saturated; retry shortly"}}
+
       {:error, {:lookup_failed, reason}} ->
         {:error,
          {502, "signature_lookup_failed",

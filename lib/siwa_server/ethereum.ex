@@ -1,7 +1,7 @@
 defmodule SiwaServer.Ethereum do
   @moduledoc false
 
-  alias SiwaServer.Config
+  alias SiwaServer.{Config, RpcBulkhead}
 
   @wallet_chain_names %{1 => "Ethereum", 8453 => "Base"}
   @rpc_timeout_ms 5_000
@@ -22,18 +22,31 @@ defmodule SiwaServer.Ethereum do
   @spec verify_signature(String.t(), String.t(), String.t(), pos_integer()) ::
           {:ok, Siwa.WalletSignature.method()}
           | {:error, :signature_invalid}
+          | {:error, :rpc_bulkhead_saturated}
           | {:error, {:lookup_failed, String.t()}}
   def verify_signature(address, message, signature, chain_id) do
-    case Siwa.WalletSignature.verify(address, message, signature, rpc_opts(chain_id)) do
-      {:ok, method} ->
-        {:ok, method}
+    case Siwa.WalletSignature.verify_key(address, message, signature) do
+      :ok ->
+        {:ok, :eoa_recovery}
 
       {:error, :signature_invalid} ->
-        {:error, :signature_invalid}
-
-      {:error, {:lookup_failed, reason}} ->
-        {:error, {:lookup_failed, lookup_reason(reason, chain_id)}}
+        verify_smart_wallet_signature(address, message, signature, chain_id)
     end
+  end
+
+  defp verify_smart_wallet_signature(address, message, signature, chain_id) do
+    RpcBulkhead.with_slot(fn ->
+      case Siwa.WalletSignature.verify(address, message, signature, rpc_opts(chain_id)) do
+        {:ok, method} ->
+          {:ok, method}
+
+        {:error, :signature_invalid} ->
+          {:error, :signature_invalid}
+
+        {:error, {:lookup_failed, reason}} ->
+          {:error, {:lookup_failed, lookup_reason(reason, chain_id)}}
+      end
+    end)
   end
 
   @doc "The RPC options for each sign-in chain, for signature checks through the shared SIWA library."
