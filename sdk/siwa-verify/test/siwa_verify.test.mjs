@@ -112,7 +112,10 @@ function buildSignedRequest({
     const params2 = `(${compsStr});created=${created};expires=${expires};nonce="${nonce}";keyid="${pq.pqKeyId}";alg="mldsa65"`;
     const base1 = buildSigningBase({ method, path, authority, headers }, comps, params1);
     const base2 = buildSigningBase({ method, path, authority, headers }, comps, params2);
-    const sig2 = new Uint8Array(crypto.sign(null, Buffer.from(base2, "utf8"), pq.privateKey));
+    // A runtime that cannot sign ML-DSA-65 sends placeholder bytes of the right length.
+    const sig2 = pq.privateKey
+      ? new Uint8Array(crypto.sign(null, Buffer.from(base2, "utf8"), pq.privateKey))
+      : new Uint8Array(crypto.randomBytes(3309));
     if (corruptSig2) sig2[10] ^= 0xff;
 
     if (policy === "hybrid_both") {
@@ -486,4 +489,130 @@ test("first syncLeaseState eagerly evicts pre-cached leases with stale policyVer
   const r3 = await verifier.checkAgent(req3, { readOnly: true });
   assert.equal(verifyCalls, 2);
   assert.equal(r3.agent.verifiedLocally, true);
+});
+
+// A service double whose http-verify answers every request with a verified `hybrid_both` lease.
+function hybridLeaseService({ wallet, pq, edKey, nowSec }) {
+  const calls = { verify: 0 };
+  const subject = `eip155:8453:${wallet.address}`;
+  const fetch = async (url) => {
+    if (url.endsWith("/.well-known/jwks.json")) {
+      return new Response(JSON.stringify({ keys: [edKey.jwk] }), { status: 200 });
+    }
+    if (url.endsWith("/api/shared/siwa/http-verify")) {
+      calls.verify += 1;
+      const expSec = nowSec + 60;
+      const bound = {
+        walletAddress: wallet.address,
+        keyId: wallet.address,
+        chainId: 8453,
+        effectivePolicy: "hybrid_both",
+        pqKeyId: pq.pqKeyId,
+        pqPublicKey: pq.pubB64Url,
+        policyVersion: "pv_1",
+      };
+      const leaseToken = signEd25519Jws(edKey, "siwa-read-lease+jws", {
+        ...bound,
+        iss: "https://siwa.regents.sh",
+        aud: "demo",
+        authority: "site.example",
+        sub: subject,
+        iat: nowSec,
+        exp: expSec,
+      });
+      return new Response(
+        JSON.stringify({
+          code: "http_envelope_valid",
+          data: {
+            ...bound,
+            verified: true,
+            subject,
+            verificationMethod: "eoa_recovery",
+            leaseExpiresAt: new Date(expSec * 1000).toISOString(),
+            leaseToken,
+            principal: { kind: "wallet", wallet_address: wallet.address, chain_id: 8453, audience: "demo" },
+          },
+        }),
+        { status: 200 },
+      );
+    }
+    throw new Error(`Unexpected URL: ${url}`);
+  };
+  return { fetch, calls };
+}
+
+test("hybrid_both: a request signed again under the same nonce is a replay", async (t) => {
+  if (!isMldsa65Supported()) {
+    t.skip("Runtime OpenSSL lacks native FIPS 204 ML-DSA-65");
+    return;
+  }
+
+  const wallet = generateWallet();
+  const pq = generateMldsa65();
+  const nowSec = Math.floor(Date.now() / 1000);
+  const service = hybridLeaseService({ wallet, pq, edKey: generateEd25519Jwk(), nowSec });
+  const verifier = createSiwaVerifier({ key: "siwa_sk_replay", fetch: service.fetch });
+  const read = (nonce) =>
+    buildSignedRequest({ wallet, pq, policy: "hybrid_both", created: nowSec, nonce });
+
+  await verifier.checkAgent(read("nonce-lease"), { readOnly: true });
+  assert.equal(service.calls.verify, 1);
+
+  const first = read("nonce-twice");
+  const again = read("nonce-twice");
+  // ML-DSA-65 signing is randomized, so the same request carries different signature bytes.
+  assert.notEqual(first.headers.get("x-siwa-signature"), again.headers.get("x-siwa-signature"));
+
+  const r1 = await verifier.checkAgent(first, { readOnly: true });
+  assert.equal(r1.agent.verifiedLocally, true);
+
+  const r2 = await verifier.checkAgent(again, { readOnly: true });
+  assert.equal(r2.refusal.status, 409);
+  assert.equal(r2.refusal.code, "request_replayed");
+  assert.equal(service.calls.verify, 1);
+});
+
+test("a runtime without ML-DSA-65 holds no post-quantum lease: those reads stay remote", async (t) => {
+  if (isMldsa65Supported()) {
+    t.skip("This runtime checks ML-DSA-65 itself; run under Node 22 to exercise this path");
+    return;
+  }
+
+  const wallet = generateWallet();
+  const rawPub = new Uint8Array(crypto.randomBytes(1952));
+  const pq = { pqKeyId: derivePqKeyId(rawPub), pubB64Url: bytesToBase64Url(rawPub) };
+  const nowSec = Math.floor(Date.now() / 1000);
+  const service = hybridLeaseService({ wallet, pq, edKey: generateEd25519Jwk(), nowSec });
+  const verifier = createSiwaVerifier({ key: "siwa_sk_no_pq", fetch: service.fetch });
+
+  for (const calls of [1, 2]) {
+    const result = await verifier.checkAgent(
+      buildSignedRequest({ wallet, pq, policy: "hybrid_both", created: nowSec }),
+      { readOnly: true },
+    );
+    assert.equal(result.refusal, undefined);
+    assert.equal(result.agent.verifiedLocally, false);
+    assert.equal(service.calls.verify, calls);
+  }
+});
+
+test("a refusal carries the service's own code and hint", async () => {
+  const wallet = generateWallet();
+  const fetch = async () =>
+    new Response(
+      JSON.stringify({
+        error: { code: "receipt_invalid", message: "receipt is not valid", hint: "Sign in again." },
+      }),
+      { status: 401 },
+    );
+  const verifier = createSiwaVerifier({ key: "siwa_sk_refusal", fetch });
+
+  const { refusal } = await verifier.checkAgent(buildSignedRequest({ wallet }));
+  assert.deepEqual(refusal, {
+    status: 401,
+    code: "receipt_invalid",
+    message: "receipt is not valid",
+    retryAfter: null,
+    hint: "Sign in again.",
+  });
 });

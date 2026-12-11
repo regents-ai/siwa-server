@@ -15,7 +15,6 @@
 // 3. Any lease miss, expired lease, smart-wallet signature, unsupported PQ runtime, or
 //    policyVersion mismatch fails closed to full remote `http-verify`.
 
-import crypto from "node:crypto";
 import {
   BODY_COMPONENT,
   DEFAULT_TOLERANCE_SECONDS,
@@ -38,6 +37,7 @@ import {
 import {
   base64UrlToBytes,
   derivePqKeyId,
+  isMldsa65Supported,
   verifyEip191Signature,
   verifyJwsWithJwks,
   verifyMldsa65Signature,
@@ -646,16 +646,18 @@ export function createSiwaVerifier(config = {}) {
         }
       }
 
-      // Local v3 single-use replay check (matches HybridRequestAuth hash shape)
-      const replayInput = JSON.stringify([
+      // Local v3 single-use replay check, keyed as `Siwa.HybridRequestAuth` keys it: by the
+      // request, never by signature bytes, which differ each time the same request is signed.
+      const replayKey = JSON.stringify([
         "siwa_v3",
-        walletHdr,
-        headerPqId || "",
+        entry.walletAddress.toLowerCase(),
+        entry.chainId,
+        entry.audience,
         sig2.nonce,
-        sigs.sig1 ? Buffer.from(sigs.sig1).toString("base64") : "",
-        Buffer.from(sigs.sig2).toString("base64"),
+        method,
+        path,
+        "",
       ]);
-      const replayKey = `h1:${crypto.createHash("sha256").update(replayInput).digest("hex")}`;
       if (!consumeLocalReplay(replayKey, sig2.expires, nowMs)) {
         return {
           matched: true,
@@ -737,6 +739,8 @@ export function createSiwaVerifier(config = {}) {
 
     let pqPublicKeyBytes = null;
     if (effectivePolicy !== "ecc_only") {
+      // A runtime that cannot check ML-DSA-65 never holds a post-quantum lease: those reads stay remote.
+      if (!config.verifyMldsa65 && !isMldsa65Supported()) return;
       pqPublicKeyBytes = base64UrlToBytes(pqPublicKeyB64);
       if (!pqPublicKeyBytes || derivePqKeyId(pqPublicKeyBytes) !== pqKeyId) {
         return; // Cannot cryptographically verify PQ requests locally without valid public key
@@ -844,9 +848,9 @@ export function createSiwaVerifier(config = {}) {
       }
 
       const retryAfter = res.headers.get("retry-after");
-      const code = body?.code ?? "verification_failed";
-      const message = body?.message ?? "SIWA refused this request";
-      const hint = body?.hint;
+      const code = body?.error?.code ?? "verification_failed";
+      const message = body?.error?.message ?? "SIWA refused this request";
+      const hint = body?.error?.hint;
       const status =
         res.status === 401 || res.status === 403 || res.status === 409 ? res.status : 503;
       return makeRefusal(status, code, message, { retryAfter, hint });

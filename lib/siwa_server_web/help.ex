@@ -165,7 +165,7 @@ defmodule SiwaServerWeb.Help do
       "This wallet has enrolled a SIWA v3 post-quantum (ML-DSA-65) key, so classical-only ",
       "requests are refused. Use the current client (`",
       @client,
-      "`) with your enrolled `pq_key.json`, or enroll a new key with `pq-enroll --force`."
+      "`) with your enrolled `pq_key.json`. To change keys, run `pq-rotate`, which signs with that file."
     ]
   end
 
@@ -175,12 +175,20 @@ defmodule SiwaServerWeb.Help do
       "The post-quantum (ML-DSA-65) signature did not verify or did not match an enrolled key. ",
       "Get the current client with `",
       @client,
-      "` and make sure your `pq_key.json` matches this wallet, or enroll a new key with `pq-enroll --force`."
+      "` and make sure your `pq_key.json` matches this wallet. To change keys, run `pq-rotate`."
     ]
   end
 
   defp steps("pq_key_already_enrolled", _context) do
-    "That ML-DSA-65 key is already enrolled. Use your existing `pq_key.json`, or run `pq-enroll --force` to enroll a new key."
+    "That ML-DSA-65 key is already enrolled. Use your existing `pq_key.json`, or run `pq-rotate` to change to a new key."
+  end
+
+  defp steps("pq_already_enrolled", _context) do
+    [
+      "This wallet already has a post-quantum (ML-DSA-65) key, so it cannot enroll again. ",
+      "Use your existing `pq_key.json`, or run `pq-rotate` to change to a new key; ",
+      "`pq-rotate` signs with the key you have now."
+    ]
   end
 
   defp steps(code, _context) when code in ~w(pq_challenge_not_found pq_challenge_expired) do

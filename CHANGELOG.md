@@ -5,6 +5,41 @@ a release moves those lines under its date. Which version and commit each releas
 
 ## Unreleased
 
+- **A site sees why the service refused an agent.** `@regents-ai/siwa-verify` read the refusal's
+  code, message and hint from the wrong place in the answer, so every refusal reached the site as
+  `verification_failed` with no next step. It now passes on the service's own code and hint.
+- **A read signed twice under one nonce is refused the second time.** The SDK's local replay check
+  for post-quantum agents was keyed by signature bytes, which differ each time the same request is
+  signed. It is keyed by the request, as the service keys it.
+- **Post-quantum agents are no longer refused on older Node.** On a Node that cannot check
+  `ML-DSA-65`, such as Node 22, the SDK kept a lease for a post-quantum agent and then refused that
+  agent's next reads with `pq_signature_invalid` for up to 60 seconds. It now keeps no such lease
+  there, and those reads go to the service.
+- **Stale or blocked leases leave on the first policy sync.** The SDK's first `/lease-state` sync
+  now drops leases minted before it under another `policyVersion`.
+- **Refusals name the command that works.** A wallet that already has a post-quantum key changes
+  it with `pq-rotate`; the help text for `algorithm_downgrade_refused`, the post-quantum signature
+  refusals and `pq_key_already_enrolled` said `pq-enroll --force`, which the service refuses, and
+  `pq_already_enrolled` had no next step at all.
+- **Documents match the service.** Read leases last 60 seconds, not 10 minutes (`README.md`,
+  `docs/pq.md`, `/pq.md`); the downgrade rule is described for the SDK that holds leases; the
+  settings tables and `.env.example` list `SIWA_CARD_PQ_KEYS`, `SIWA_ALLOW_KEYLESS_VERIFY`,
+  `STRIPE_ACCEPTED_PRICE_IDS` and `MIGRATION_DATABASE_URL`.
+
+## 11 December 2026, Post-quantum keys cannot be replaced by the wallet key alone
+
+- **A wallet with a post-quantum key cannot enroll again.** Enrolling proved only the wallet key,
+  so a stolen wallet key could have replaced the post-quantum key. `pq-enroll` on such a wallet now
+  answers `409 pq_already_enrolled`; `pq-rotate`, signed by the key being replaced, is the way to
+  change keys. A wallet's policy never moves back to a weaker one.
+- **Replays and signature variants are refused.** A hybrid request's replay record no longer
+  includes signature bytes, the wallet signature must be in its one canonical form, and a signed
+  request may last no longer than the allowed window.
+- **Smart-wallet checks are bounded.** At most 32 run at once; beyond that the answer is
+  `503 rpc_verification_saturated` and the agent may retry. Undeployed-wallet checks confirm no
+  contract is there, and their gas is capped.
+- **The production database connection verifies the server's certificate.**
+
 ## 11 December 2026, Verified 60s read-lease SDK (`@regents-ai/siwa-verify`), `/lease-state`, 8A helper fix, and Price v2 README
 
 - **Removed unverified `readOnly` cache bypass from zero-dep site helpers (8A).** `priv/static/site/siwa-site.mjs`, `priv/static/site/siwa-site.d.mts`, `priv/static/site/siwa_site.py`, and `priv/static/websites.md` now always verify every request through `POST /api/shared/siwa/http-verify` so a stolen receipt without a fresh cryptographic signature can never pass. Added 8A regression tests in `scripts/smoke_clients.py`.
@@ -507,8 +542,6 @@ a release moves those lines under its date. Which version and commit each releas
 
 - The published services contract now lists `GET /api/agents/v1/me` among the hosted
   requests and says plainly what a site's hosted connection may sign.
-
-## 29 October 2026
 
 - The template's Claude connector can use hosted signing, as Keyfleet's does: with the template's
   own key in `SIWA_HOSTED_SIGNERS`, it may sign only `GET /api/agents/v1/whoami`,

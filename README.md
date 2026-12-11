@@ -609,6 +609,7 @@ with `fly secrets set`, never in `fly.toml`.
 | Variable | Required | What it is for |
 | --- | --- | --- |
 | `DATABASE_URL` | Yes in production | PostgreSQL connection string for the sign-in state. |
+| `MIGRATION_DATABASE_URL` | Yes for the release command | PostgreSQL connection string the release command (`SIWA_RELEASE_COMMAND=migrate`) runs migrations with. |
 | `SECRET_KEY_BASE` | Yes in production | Endpoint signing secret. |
 | `PHX_HOST` | Yes in production | Public hostname the endpoint builds URLs from. |
 | `SIWA_RECEIPT_SECRET` | Yes in production | Secret that binds and validates receipts. |
@@ -631,12 +632,15 @@ with `fly secrets set`, never in `fly.toml`.
 | `SIWA_HOSTED_SIGNERS` | unset | Each site's own key for hosted signing (Patchbay's ChatGPT app, Keyfleet's Claude connector and ChatGPT app, the template's and Chainagent's Claude connectors), as `site=key` pairs. Unset lets no site sign. |
 | `SIWA_WALLET_ORIGINS` | unset | Approved `audience=origin` pairs for wallet sign-in, comma separated; an audience may repeat with more origins. Unset disables it. |
 | `SIWA_CARD_KEYS` | unset | Secret. One or two Ed25519 keys for [hello cards](#hello-card), comma separated, each 32 random bytes as unpadded base64url, for example `fly secrets set SIWA_CARD_KEYS="$(elixir -e 'IO.write(Base.url_encode64(:crypto.strong_rand_bytes(32), padding: false))')"`. The first signs; both are published. Unset turns hello cards off. |
+| `SIWA_CARD_PQ_KEYS` | unset | Secret. One or two ML-DSA-65 key pairs, comma separated, each `<public>.<private>` as unpadded base64url. The first signs beside the Ed25519 key; both are published at `/.well-known/jwks.json`. Unset leaves hello cards and read leases on Ed25519 alone. |
+| `SIWA_ALLOW_KEYLESS_VERIFY` | `true` | `false` makes every audience in `SIWA_WALLET_ORIGINS` send its site's server key with each verification; one without it is refused with `401 site_key_required`. The Fly deployment sets `false`. |
 | `SIWA_CLEANUP_BATCH_SIZE` | `1000` | Expired nonce, replay and activity rows removed per batch. A sweep runs once a minute and repeats batches until one comes back short, at most 20 for each kind. |
 | `PRIVY_APP_ID` | unset | The Privy app whose signed-in people may use the [control API](#control-api). Unset turns the control API off. |
 | `PRIVY_VERIFICATION_KEY` | unset | That Privy app's ES256 verification **public** key, not its app secret: the PEM with real line breaks, for example `fly secrets set PRIVY_VERIFICATION_KEY="$(cat privy-verification-key.pem)"`. Unset turns the control API off. |
 | `STRIPE_SECRET_KEY` | unset | Secret. The Stripe key billing calls Stripe with. Unset turns [billing](#billing) off. |
 | `STRIPE_WEBHOOK_SECRET` | unset | Secret. The signing secret of Stripe's webhook endpoint for `/api/stripe/webhook`. Unset turns billing off. |
 | `STRIPE_PRICE_ID` | unset | The price customers subscribe to, as `mix siwa_server.stripe_setup` prints it. Unset turns billing off. |
+| `STRIPE_ACCEPTED_PRICE_IDS` | unset | Earlier prices still honoured on existing subscriptions, comma separated. Unset accepts `STRIPE_PRICE_ID` alone. |
 | `STRIPE_METER_EVENT_NAME` | unset | The meter's event name, as the setup task prints it (`siwa_active_agents`). Unset turns billing off. |
 | `SIWA_PORTAL_ORIGINS` | unset | The https origins, comma separated, of the pages people may come back to from Stripe's pages. Unset turns billing off. |
 | `STRIPE_TEST_KEY_FILE` | unset | Off production only: a file holding a Stripe test-mode key, read instead of `STRIPE_SECRET_KEY`. |
@@ -873,7 +877,7 @@ remain separate.
 
 A site asks for a lease (`"lease": true`) on a request that changes nothing and
 spends nothing. For a wallet that signed with its own key, the answer adds
-`leaseExpiresAt`: 10 minutes from now (`:siwa, :lease_seconds`), never past the
+`leaseExpiresAt`: 60 seconds from now (`:siwa, :lease_seconds`), never past the
 receipt's expiry, nor, for a customer's production site, past the end of the billing
 period its agent was counted in. Until then the site checks that agent's read-only requests under
 the same receipt itself with the shared `siwa` library and this server sees none of

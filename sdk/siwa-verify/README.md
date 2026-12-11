@@ -17,6 +17,7 @@ When your site serves high-volume authenticated reads (`GET` / `HEAD`), `@regent
    - Monotonic policy enforcement (refuses PQ downgrades)
    - Live denylist & policy sync from `GET /api/shared/siwa/lease-state` (invalidates blocked subjects/humans and policy changes immediately)
 4. Writes (`POST`, `PUT`, `PATCH`, `DELETE`) and smart-wallet (`erc1271` / `erc6492`) signatures always go straight to `http-verify`.
+5. On a Node that cannot check `ML-DSA-65` itself (Node 22, for one), reads from `hybrid_both` and `pq_only` agents also go straight to `http-verify`; `ecc_only` reads are still checked locally.
 
 ## Usage
 

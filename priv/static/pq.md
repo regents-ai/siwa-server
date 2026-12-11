@@ -123,14 +123,16 @@ uv run https://siwa.regents.sh/agent/siwa_agent.py pq-upgrade         # hybrid_b
   keys using RFC 7638 thumbprints as `kid`.
 - **Verifier-Signed Read Leases (`"lease": true` on `GET` / `HEAD`):**
   When a keyed site passes `"lease": true` on a read-only request, `siwa-server` returns
-  `leaseExpiresAt` (capped at `min(now + 10m, receipt_exp, billing_period_end)`) plus a compact
+  `leaseExpiresAt` (capped at `min(now + 60s, receipt_exp, billing_period_end)`) plus a compact
   JWS `leaseToken` (`typ: "siwa-read-lease+jws"`, and optional `leaseTokenPq`) binding
   `siteId`, `aud`, `sub`, `receiptJti`, `effectivePolicy`, and `pqKeyId`.
-- **Anti-Downgrade Rule in Site SDKs (`siwa-site.mjs`, `siwa_site.py`):**
+- **Anti-Downgrade Rule in the Site SDK (`@regents-ai/siwa-verify`):**
   When `readOnly: true` hits a cached lease for a `hybrid_both` or `pq_only` agent, the SDK
   **requires** the incoming request to present the exact leased `x-siwa-pq-key-id` and `sig2=`
-  in both `x-siwa-signature-input` and `x-siwa-signature`. Any ECC-only request bypasses the
-  local lease and goes straight to `siwa-server`, which returns `401 algorithm_downgrade_refused`.
+  in both `x-siwa-signature-input` and `x-siwa-signature`, and refuses an ECC-only request
+  itself with `401 pq_signature_required`. The zero-dependency helpers (`siwa-site.mjs`,
+  `siwa_site.py`) hold no lease: they send every request to `siwa-server`, which returns
+  `401 algorithm_downgrade_refused`.
 
 ---
 
