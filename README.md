@@ -394,7 +394,7 @@ The answer, sent with `cache-control: no-store`:
 
 `grant` is a compact JWS, header exactly `{"alg":"ES256","typ":"oauth-wag+jwt","kid":"..."}`,
 with the claims `iss` (the agent's issuer), `sub` (the agent's subject), `aud` (the audience),
-`iat`, `nbf` (the same), `exp` (60 seconds later), `jti` (16 random bytes, unpadded base64url),
+`iat`, `nbf` (15 seconds earlier, for receivers whose clock runs behind), `exp` (60 seconds after `iat`), `jti` (16 random bytes, unpadded base64url),
 and `scope` and `aud_tenant` only when asked for. `iss` and `sub` always come from the signed
 request, never from the body. The log has each grant's `jti`, the audience's host and the
 subject, never the grant or the tenant value. Grants are limited to 60 a minute per calling

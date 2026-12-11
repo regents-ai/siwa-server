@@ -72,7 +72,7 @@ defmodule SiwaServer.WorkloadGrantSecurityTest do
     assert claims["aud_tenant"] == "acme-prod"
     assert claims["scope"] == "tickets:read tickets:write"
     assert claims["exp"] - claims["iat"] == 60
-    assert claims["nbf"] == claims["iat"]
+    assert claims["nbf"] == claims["iat"] - 15
     assert claims["exp"] > System.os_time(:second)
     assert byte_size(claims["jti"]) in 1..256
 

@@ -278,7 +278,7 @@ paths:
         the first key in /.well-known/workload-jwks.json, with the claims iss
         (the agent's issuer, <this server's URL>/issuers/eip155/<chain
         id>/<address in lower case>), sub (eip155:<chain id>:<address>), aud
-        (audience as sent), iat, nbf (= iat), exp (iat + 60) and jti (16 random
+        (audience as sent), iat, nbf (iat - 15), exp (iat + 60) and jti (16 random
         bytes, unpadded base64url), and scope and aud_tenant only when asked
         for. iss and sub always come from the signed request. Nothing is
         stored. Sent with cache-control no-store. At most 60 requests a minute

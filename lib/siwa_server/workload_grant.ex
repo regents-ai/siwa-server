@@ -19,7 +19,8 @@ defmodule SiwaServer.WorkloadGrant do
   The grant is a compact JWS, header exactly `alg` `ES256`, `typ`
   `oauth-wag+jwt` and `kid`, signed with the first of `SIWA_GRANT_KEYS`. Its
   claims are `iss`, `sub` (`eip155:<chain id>:<address>`), `aud` (the audience
-  as sent), `iat`, `nbf` (the same), `exp` (60 seconds later), `jti` (16
+  as sent), `iat`, `nbf` (15 seconds earlier, for receivers whose clock runs
+  behind), `exp` (60 seconds after `iat`), `jti` (16
   random bytes) and, only when asked for, `scope` and `aud_tenant`. Nothing is
   stored; each grant is logged by its `jti`, the audience's host and the
   subject, never with the grant or the tenant value.
@@ -34,6 +35,7 @@ defmodule SiwaServer.WorkloadGrant do
 
   @typ "oauth-wag+jwt"
   @grant_seconds 60
+  @clock_skew_seconds 15
   @jwks_path "/.well-known/workload-jwks.json"
   @chain_regex ~r/\A[1-9][0-9]*\z/
   @address_regex ~r/\A0x[0-9a-f]{40}\z/
@@ -102,7 +104,7 @@ defmodule SiwaServer.WorkloadGrant do
         "iss" => issuer,
         "sub" => subject,
         "iat" => now,
-        "nbf" => now,
+        "nbf" => now - @clock_skew_seconds,
         "exp" => expires,
         "jti" => jti
       })
