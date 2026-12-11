@@ -1228,7 +1228,7 @@ function loadPqKey(config, key) {
   if (!pqKey || typeof pqKey !== "object" || Array.isArray(pqKey)) return null;
   if (pqKey.wallet_address !== key.address || pqKey.chain_id !== chainId(key)) return null;
   if (pqKey.algorithm !== PQ_ALGORITHM || !pqKey.pq_key_id || !pqKey.seed_b64) {
-    throw new SiwaError(`invalid post-quantum key at ${pqKeyPath(config)}; run pq-enroll --force`);
+    throw new SiwaError(`Invalid post-quantum key. To change keys with pq-rotate, first restore your enrolled key file at ${pqKeyPath(config)}`);
   }
   return pqKey;
 }
@@ -1839,10 +1839,13 @@ Optional, once:
   link-agent --agent-id ID         or link the listing you already have in that registry
   accept-world-id [--human-id NUMBER]
                                    accept the person who vouched for you with World ID
-  pq-enroll [--force]              enroll a local ML-DSA-65 key for SIWA v3 hybrid
-                                   post-quantum request signing
+
+Post-quantum keys:
+  pq-enroll [--force]              enroll your first ML-DSA-65 key for SIWA v3
+                                   --force cannot replace an enrolled key
   pq-status                        show your server-side SIWA v3 post-quantum status and policy
-  pq-rotate [--keep-previous]      rotate to a new ML-DSA-65 key (revokes previous unless kept)
+  pq-rotate [--keep-previous]      change keys using your enrolled pq_key.json
+                                   revokes the previous key by default
   pq-revoke --pq-key-id ID         revoke a non-last active ML-DSA-65 key
   pq-upgrade                       monotonically upgrade your SIWA v3 policy to pq_only
 
@@ -2375,7 +2378,7 @@ async function pqRotate(config, args) {
   if (args.length > 0) throw new SiwaError(`unknown argument ${args[0]}`);
   const key = requireKey(config);
   const current = loadPqKey(config, key);
-  if (!current) throw new SiwaError(`no local post-quantum key at ${pqKeyPath(config)}; run pq-enroll first`);
+  if (!current) throw new SiwaError(`No local post-quantum key. For first enrollment, run pq-enroll. If already enrolled, restore your key file at ${pqKeyPath(config)}`);
   const currentSeed = Buffer.from(current.seed_b64, "base64");
   const newSeed = randomBytes(32);
   const newPub = await mldsa65PublicKeyFromSeed(newSeed);
@@ -2444,7 +2447,7 @@ async function pqRevoke(config, args) {
   if (args.length > 0) throw new SiwaError(`unknown argument ${args[0]}`);
   const key = requireKey(config);
   const authorizer = loadPqKey(config, key);
-  if (!authorizer) throw new SiwaError(`no local post-quantum key at ${pqKeyPath(config)}; run pq-enroll first`);
+  if (!authorizer) throw new SiwaError(`No local post-quantum key. For first enrollment, run pq-enroll. If already enrolled, restore your key file at ${pqKeyPath(config)}`);
   const authSeed = Buffer.from(authorizer.seed_b64, "base64");
   const base = { wallet_address: key.address, chain_id: chainId(key) };
   const challengeResult = await httpJson(
@@ -2485,7 +2488,7 @@ async function pqUpgrade(config, args) {
   if (args.length > 0) throw new SiwaError(`unknown argument ${args[0]}`);
   const key = requireKey(config);
   const current = loadPqKey(config, key);
-  if (!current) throw new SiwaError(`no local post-quantum key at ${pqKeyPath(config)}; run pq-enroll first`);
+  if (!current) throw new SiwaError(`No local post-quantum key. For first enrollment, run pq-enroll. If already enrolled, restore your key file at ${pqKeyPath(config)}`);
   const seed = Buffer.from(current.seed_b64, "base64");
   const base = { wallet_address: key.address, chain_id: chainId(key) };
   const challengeResult = await httpJson(

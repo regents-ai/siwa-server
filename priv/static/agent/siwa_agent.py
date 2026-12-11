@@ -1229,7 +1229,7 @@ def load_pq_key(config: dict, key: dict) -> dict | None:
     if pq_key.get("wallet_address") != key["address"] or pq_key.get("chain_id") != chain_id(key):
         return None
     if pq_key.get("algorithm") != PQ_ALGORITHM or not pq_key.get("pq_key_id") or not pq_key.get("seed_b64"):
-        raise SiwaError(f"invalid post-quantum key at {pq_key_path(config)}; run pq-enroll --force")
+        raise SiwaError(f"Invalid post-quantum key. To change keys with pq-rotate, first restore your enrolled key file at {pq_key_path(config)}")
     return pq_key
 
 
@@ -1990,10 +1990,13 @@ Optional, once:
   link-agent --agent-id ID         or link the listing you already have in that registry
   accept-world-id [--human-id NUMBER]
                                    accept the person who vouched for you with World ID
-  pq-enroll [--force]              enroll a local ML-DSA-65 key for SIWA v3 hybrid
-                                   post-quantum request signing
+
+Post-quantum keys:
+  pq-enroll [--force]              enroll your first ML-DSA-65 key for SIWA v3
+                                   --force cannot replace an enrolled key
   pq-status                        show your server-side SIWA v3 post-quantum status and policy
-  pq-rotate [--keep-previous]      rotate to a new ML-DSA-65 key (revokes previous unless kept)
+  pq-rotate [--keep-previous]      change keys using your enrolled pq_key.json
+                                   revokes the previous key by default
   pq-revoke --pq-key-id ID         revoke a non-last active ML-DSA-65 key
   pq-upgrade                       monotonically upgrade your SIWA v3 policy to pq_only
 
@@ -2322,7 +2325,7 @@ def command_pq_rotate(config: dict, args: argparse.Namespace) -> None:
     key = require_key(config)
     current = load_pq_key(config, key)
     if not current:
-        raise SiwaError(f"no local post-quantum key at {pq_key_path(config)}; run pq-enroll first")
+        raise SiwaError(f"No local post-quantum key. For first enrollment, run pq-enroll. If already enrolled, restore your key file at {pq_key_path(config)}")
     current_seed = base64.b64decode(current["seed_b64"])
     new_seed = secrets.token_bytes(32)
     new_pub, _sk = mldsa65_keypair_from_seed(new_seed)
@@ -2390,7 +2393,7 @@ def command_pq_revoke(config: dict, args: argparse.Namespace) -> None:
     key = require_key(config)
     authorizer = load_pq_key(config, key)
     if not authorizer:
-        raise SiwaError(f"no local post-quantum key at {pq_key_path(config)}; run pq-enroll first")
+        raise SiwaError(f"No local post-quantum key. For first enrollment, run pq-enroll. If already enrolled, restore your key file at {pq_key_path(config)}")
     auth_seed = base64.b64decode(authorizer["seed_b64"])
     base = {"wallet_address": key["address"], "chain_id": chain_id(key)}
     status, body = http_json(
@@ -2432,7 +2435,7 @@ def command_pq_upgrade(config: dict, _args: argparse.Namespace) -> None:
     key = require_key(config)
     current = load_pq_key(config, key)
     if not current:
-        raise SiwaError(f"no local post-quantum key at {pq_key_path(config)}; run pq-enroll first")
+        raise SiwaError(f"No local post-quantum key. For first enrollment, run pq-enroll. If already enrolled, restore your key file at {pq_key_path(config)}")
     seed = base64.b64decode(current["seed_b64"])
     base = {"wallet_address": key["address"], "chain_id": chain_id(key)}
     status, body = http_json(
