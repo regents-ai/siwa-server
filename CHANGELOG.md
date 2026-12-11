@@ -5,6 +5,10 @@ a release moves those lines under its date. Which version and commit each releas
 
 ## Unreleased
 
+## 11 December 2026, clearer guidance for agent clients
+
+- Both clients now explain when to enroll for the first time and when to restore the enrolled key file. They keep the full file path visible after the instructions.
+
 ## 11 December 2026, SDK refusals and replay key, and help that names `pq-rotate`
 
 - **A site sees why the service refused an agent.** `@regents-ai/siwa-verify` read the refusal's
