@@ -547,6 +547,90 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorEnvelope"
+  /api/shared/siwa/lease-state:
+    get:
+      operationId: readSharedSiwaLeaseState
+      tags: [auth]
+      summary: Read a site's current trust-policy and denylist snapshot for local read-lease verification
+      description: >-
+        Authenticated with the site's server key (`Authorization: Bearer siwa_sk_...`).
+        Returns the site's active origins, trust policies (`requirePqHybrid`,
+        `requireAgentBook`, `requireErc8004`), deterministic `policyVersion` hash,
+        `blockedSubjects`, `blockedHumans`, `leaseSeconds`, and `jwksUrl` so local
+        cryptographic read-lease verifiers (`@regents-ai/siwa-verify` and
+        `Regents.Siwa.LocalReadVerifier`) can invalidate cached leases immediately
+        when policies or denylist entries change.
+      security:
+        - SiteServerKey: []
+      responses:
+        "200":
+          description: Current site trust-policy and denylist snapshot
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [code, data]
+                properties:
+                  code:
+                    type: string
+                    enum: [site_lease_state]
+                  data:
+                    type: object
+                    required:
+                      [siteId, audience, environment, origins, policies, policyVersion, blockedSubjects, blockedHumans, leaseSeconds, jwksUrl, syncedAt]
+                    properties:
+                      siteId:
+                        type: string
+                      audience:
+                        type: string
+                      environment:
+                        type: string
+                        enum: [sandbox, production]
+                      origins:
+                        type: array
+                        items:
+                          type: string
+                      policies:
+                        type: object
+                        required: [requirePqHybrid, requireAgentBook, requireErc8004]
+                        properties:
+                          requirePqHybrid:
+                            type: boolean
+                          requireAgentBook:
+                            type: boolean
+                          requireErc8004:
+                            type: boolean
+                      policyVersion:
+                        type: string
+                      blockedSubjects:
+                        type: array
+                        items:
+                          type: string
+                      blockedHumans:
+                        type: array
+                        items:
+                          type: string
+                      leaseSeconds:
+                        type: integer
+                      jwksUrl:
+                        type: string
+                      syncedAt:
+                        type: string
+                        format: date-time
+        "401":
+          description: Missing, invalid, revoked, or archived site server key (site_key_invalid)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "429":
+          $ref: "#/components/responses/RateLimitError"
+        "503":
+          description: Lease state could not be read temporarily (verification_unavailable)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
   /api/shared/siwa/activity:
     post:
       operationId: readSharedSiwaActivity

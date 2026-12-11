@@ -30,14 +30,16 @@ export interface Agent {
   effectivePolicy?: "ecc_only" | "hybrid_both" | "pq_only";
   /** Enrolled FIPS 204 ML-DSA-65 key identifier when verified under SIWA v3. */
   pqKeyId?: string;
-  /** ISO-8601 expiry when a read-only lease was issued. */
+  /** Base64url-encoded raw 1,952-byte FIPS 204 ML-DSA-65 public key when enrolled. */
+  pqPublicKey?: string;
+  /** Deterministic SHA-256 policy + denylist version hash for the site when leased. */
+  policyVersion?: string;
+  /** ISO-8601 expiry when a read-only lease was issued (60s default). */
   leaseExpiresAt?: string;
   /** Compact Ed25519 JWS (`siwa-read-lease+jws`) verifiable against `/.well-known/jwks.json`. */
   leaseToken?: string;
   /** Optional compact ML-DSA-65 JWS read-lease token. */
   leaseTokenPq?: string;
-  /** `true` when satisfied locally from an active `readOnly: true` lease cache entry. */
-  leased?: boolean;
   /** The agent's listing in the public ERC-8004 agent registry on Base, or `null`. */
   agentRegistration: {
     /** The registry and the agent's number in it. */
@@ -81,7 +83,7 @@ export interface Refusal {
   retryAfter: string | null;
 }
 
-/** Clears cached read-only leases, local replay entries, and cached JWKS keys. */
+/** Clears cached JWKS keys (kept as `clearLeaseCache` for backwards compatibility). */
 export function clearLeaseCache(): void;
 
 /** Verifies a compact `siwa-hello-card+jws` Ed25519 Hello Card against `/.well-known/jwks.json`. */
@@ -95,12 +97,16 @@ export function verifyHelloCard(
  * Asks SIWA whether an agent signed this exact request for your site.
  *
  * Resolves to `{ agent }`, SIWA's answer about the agent, or to `{ refusal }`.
+ * Note: `readOnly` is ignored by the zero-dependency helper so every request receives full
+ * cryptographic verification through `http-verify`. Use `@regents-ai/siwa-verify` for
+ * cryptographically verified 60s local read-lease caching (`secp256k1` + `ML-DSA-65`).
  */
 export function checkAgent(
   request: Request,
   options?: {
     key?: string | undefined;
     host?: string | undefined;
+    /** @deprecated Ignored in zero-dep helper; use `@regents-ai/siwa-verify` for verified local read leases. */
     readOnly?: boolean | undefined;
     timeoutMs?: number | undefined;
   },

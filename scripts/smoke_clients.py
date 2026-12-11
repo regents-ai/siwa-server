@@ -873,6 +873,98 @@ console.log("NODE_MISC_OK");
         assert "CROSS_LANG_V3_OTP29_OK" in otp_out, otp_out
 
     print("   OK (SIWA v3: HELP parity, site helpers, Node+Python shared pq_key.json -> OTP 29 HybridRequestAuth)")
+
+    print("==> 7. 8A regression: zero-dep site helpers NEVER bypass http-verify when readOnly=True")
+    verify_hits = {"count": 0}
+
+    class VerifyCounterHandler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            length = int(self.headers.get("Content-Length", "0"))
+            raw = self.rfile.read(length)
+            body = json.loads(raw.decode() or "{}")
+            verify_hits["count"] += 1
+            sig = body.get("headers", {}).get("x-siwa-signature", "")
+            if "forged" in sig:
+                payload = json.dumps({
+                    "error": {"code": "signature_invalid", "message": "signature does not match wallet"}
+                }).encode()
+                self.send_response(401)
+            else:
+                payload = json.dumps({
+                    "code": "http_envelope_valid",
+                    "data": {
+                        "verified": True,
+                        "subject": "eip155:8453:0x1111111111111111111111111111111111111111",
+                        "walletAddress": "0x1111111111111111111111111111111111111111",
+                        "chainId": 8453,
+                        "verificationMethod": "eoa_recovery",
+                        "effectivePolicy": "ecc_only",
+                        "leaseExpiresAt": "2099-01-01T00:00:00Z",
+                        "agentRegistration": None,
+                        "agentBook": None,
+                    },
+                }).encode()
+                self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+        def log_message(self, fmt, *args):
+            pass
+
+    cnt_srv = ThreadingHTTPServer(("127.0.0.1", 0), VerifyCounterHandler)
+    cnt_port = cnt_srv.server_address[1]
+    cnt_url = f"http://127.0.0.1:{cnt_port}"
+    threading.Thread(target=cnt_srv.serve_forever, daemon=True).start()
+    try:
+        # Python helper: valid read followed by forged sig with same receipt must hit http-verify twice & refuse 401
+        orig_service = py_site.SERVICE
+        py_site.SERVICE = cnt_url
+        try:
+            a1, r1 = py_site.check_agent(
+                "GET", "/a", "example.com",
+                {"x-siwa-receipt": "same.receipt", "x-siwa-signature": "sig1=:valid:"},
+                b"", key="siwa_sk_test", read_only=True,
+            )
+            assert a1 is not None and r1 is None, (a1, r1)
+            a2, r2 = py_site.check_agent(
+                "GET", "/b", "example.com",
+                {"x-siwa-receipt": "same.receipt", "x-siwa-signature": "sig1=:forged:"},
+                b"", key="siwa_sk_test", read_only=True,
+            )
+            assert a2 is None and r2 is not None and r2["status"] == 401, (a2, r2)
+            assert verify_hits["count"] == 2, f"Python helper bypassed http-verify: hits={verify_hits['count']}"
+        finally:
+            py_site.SERVICE = orig_service
+
+        # Node helper: same 8A check with readOnly: true
+        node_8a = f"""
+import {{ checkAgent }} from {json.dumps(JS_SITE)};
+const req1 = new Request("http://example.com/a", {{
+  method: "GET",
+  headers: {{ "x-siwa-receipt": "same.receipt", "x-siwa-signature": "sig1=:valid:" }},
+}});
+const r1 = await checkAgent(req1, {{ key: "siwa_sk_test", readOnly: true }});
+if (!r1.agent) throw new Error("expected agent on first read: " + JSON.stringify(r1));
+const req2 = new Request("http://example.com/b", {{
+  method: "GET",
+  headers: {{ "x-siwa-receipt": "same.receipt", "x-siwa-signature": "sig1=:forged:" }},
+}});
+const r2 = await checkAgent(req2, {{ key: "siwa_sk_test", readOnly: true }});
+if (!r2.refusal || r2.refusal.status !== 401) throw new Error("8A BYPASS! forged sig accepted: " + JSON.stringify(r2));
+console.log("NODE_8A_OK");
+"""
+        out_8a = subprocess.check_output(
+            [NODE_BIN, "--input-type=module", "-e", node_8a],
+            env=dict(os.environ, SIWA_BROKER=cnt_url),
+            text=True,
+        )
+        assert "NODE_8A_OK" in out_8a, out_8a
+        assert verify_hits["count"] == 4, f"Node helper bypassed http-verify: hits={verify_hits['count']}"
+    finally:
+        cnt_srv.shutdown()
+    print("   OK (Python & Node zero-dep helpers both refused forged signatures with readOnly=True)")
 finally:
     mock_srv.shutdown()
 

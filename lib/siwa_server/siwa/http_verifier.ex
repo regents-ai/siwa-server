@@ -164,6 +164,70 @@ defmodule SiwaServer.Siwa.HttpVerifier do
     end
   end
 
+  @doc """
+  Returns the current trust-policy and denylist snapshot for the site whose
+  server key is presented, so local cryptographically-verified read-lease SDKs
+  can invalidate stale leases immediately when policies or blocked callers change.
+  """
+  @spec lease_state_for_key(String.t()) :: {:ok, map()} | refusal()
+  def lease_state_for_key(key) do
+    with {:ok, %{site: site}} <- site(key),
+         :ok <- lease_state_allowance(site) do
+      blocked = Customers.list_blocked_agents_for_site(site.id)
+      policy_version = Customers.site_policy_version(site, blocked)
+
+      blocked_subjects =
+        blocked
+        |> Enum.filter(&(&1.kind == :subject))
+        |> Enum.map(& &1.value)
+
+      blocked_humans =
+        blocked
+        |> Enum.filter(&(&1.kind == :human))
+        |> Enum.map(& &1.value)
+
+      {:ok,
+       %{
+         "code" => "site_lease_state",
+         "data" => %{
+           "siteId" => site.id,
+           "audience" => site.audience,
+           "environment" => Atom.to_string(site.environment),
+           "origins" => Site.active_origins(site),
+           "policies" => %{
+             "requirePqHybrid" => site.require_pq_hybrid == true,
+             "requireAgentBook" => site.require_agent_book == true,
+             "requireErc8004" => site.require_erc8004 == true
+           },
+           "policyVersion" => policy_version,
+           "blockedSubjects" => blocked_subjects,
+           "blockedHumans" => blocked_humans,
+           "leaseSeconds" => Config.lease_seconds(),
+           "jwksUrl" => "#{SiwaServerWeb.Endpoint.url()}/.well-known/jwks.json",
+           "syncedAt" => DateTime.utc_now() |> DateTime.truncate(:second) |> DateTime.to_iso8601()
+         }
+       }}
+    else
+      error -> refusal(error)
+    end
+  rescue
+    _error in @database_faults ->
+      {:error, {503, "verification_unavailable", "could not read site lease state"}}
+  end
+
+  defp lease_state_allowance(site) do
+    case RateLimiter.check(:siwa_lease_state, site.id) do
+      :ok ->
+        :ok
+
+      {:error, :unavailable} ->
+        {:error, {503, "verification_unavailable", "could not check site allowance"}}
+
+      {:error, retry_after_ms} ->
+        {:error, {429, "rate_limited", "site lease-state sync limit exceeded", retry_after_ms}}
+    end
+  end
+
   defp verify_for_resolved_site(params, site, customer, audience, started_us) do
     with :ok <- site_allowance(site),
          :ok <- same_audience(site, audience),
@@ -186,7 +250,7 @@ defmodule SiwaServer.Siwa.HttpVerifier do
          counted,
          keyed_fields(subject, counted),
          metadata,
-         site.id
+         site
        )}
     else
       error ->
@@ -603,6 +667,7 @@ defmodule SiwaServer.Siwa.HttpVerifier do
          verification_method: verified.ecc_method || :mldsa65,
          effective_policy: verified.effective_policy,
          pq_key_id: verified.pq_key_id,
+         pq_public_key: cred && cred.public_key,
          warnings: verified.warnings
        }}
     end
@@ -1016,13 +1081,30 @@ defmodule SiwaServer.Siwa.HttpVerifier do
 
   # `counted` is the period a production site's agent was counted in, nil
   # otherwise; `fields` are added to the answer as they are.
-  defp answer(request, verified, audience, counted, fields, metadata, site_id \\ nil) do
+  defp answer(request, verified, audience, counted, fields, metadata, site \\ nil) do
     claims = verified.claims
     effective_policy = Map.get(verified, :effective_policy, :ecc_only)
+    site_id = if match?(%Site{}, site), do: site.id, else: site
     lease_expires_at = lease_expires_at(request, verified, counted, site_id)
+    policy_version = safe_policy_version(lease_expires_at, site)
+
+    pq_public_key_b64 =
+      case Map.get(verified, :pq_public_key) do
+        key when is_binary(key) and byte_size(key) > 0 -> Base.url_encode64(key, padding: false)
+        _ -> nil
+      end
 
     lease_tokens =
-      signed_lease_tokens(lease_expires_at, claims, verified, audience, site_id, metadata)
+      signed_lease_tokens(lease_expires_at, %{
+        request: request,
+        claims: claims,
+        verified: verified,
+        audience: audience,
+        site_id: site_id,
+        metadata: metadata,
+        pq_public_key_b64: pq_public_key_b64,
+        policy_version: policy_version
+      })
 
     record_activity(claims, audience, lease_expires_at)
 
@@ -1052,11 +1134,24 @@ defmodule SiwaServer.Siwa.HttpVerifier do
           }
         }
         |> put_pq_key_id(Map.get(verified, :pq_key_id))
+        |> put_pq_public_key(pq_public_key_b64)
+        |> put_policy_version(policy_version)
         |> put_lease(lease_expires_at)
         |> Map.merge(lease_tokens)
         |> Map.merge(fields)
     }
   end
+
+  defp safe_policy_version(nil, _site), do: nil
+
+  defp safe_policy_version(_lease_expires_at, %Site{} = site) do
+    blocked = Customers.list_blocked_agents_for_site(site.id)
+    Customers.site_policy_version(site, blocked)
+  rescue
+    _error in @database_faults -> nil
+  end
+
+  defp safe_policy_version(_lease_expires_at, _other), do: nil
 
   defp required_headers_for_policy(body_digest, :ecc_only),
     do: Siwa.required_authenticated_request_headers(body_digest)
@@ -1074,6 +1169,12 @@ defmodule SiwaServer.Siwa.HttpVerifier do
 
   defp put_pq_key_id(data, nil), do: data
   defp put_pq_key_id(data, pq_key_id), do: Map.put(data, "pqKeyId", pq_key_id)
+
+  defp put_pq_public_key(data, nil), do: data
+  defp put_pq_public_key(data, pq_public_key), do: Map.put(data, "pqPublicKey", pq_public_key)
+
+  defp put_policy_version(data, nil), do: data
+  defp put_policy_version(data, version), do: Map.put(data, "policyVersion", version)
 
   defp keyed_fields(subject, nil), do: %{"subject" => subject}
 
@@ -1111,27 +1212,44 @@ defmodule SiwaServer.Siwa.HttpVerifier do
     Enum.min([lease_ends, verified.claims["exp"] | period_end(counted)])
   end
 
-  defp signed_lease_tokens(nil, _claims, _verified, _audience, _site_id, _metadata), do: %{}
+  defp signed_lease_tokens(nil, _ctx), do: %{}
 
-  defp signed_lease_tokens(lease_expires_at, claims, verified, audience, site_id, metadata) do
+  defp signed_lease_tokens(lease_expires_at, %{
+         request: request,
+         claims: claims,
+         verified: verified,
+         audience: audience,
+         site_id: site_id,
+         metadata: metadata,
+         pq_public_key_b64: pq_public_key_b64,
+         policy_version: policy_version
+       }) do
     now_s = System.system_time(:second)
     exp_s = div(lease_expires_at, 1_000)
 
-    ReadLease.sign(%{
-      "iss" => SiwaServerWeb.Endpoint.url(),
-      "siteId" => site_id,
-      "aud" => audience,
-      "sub" => subject(claims),
-      "walletAddress" => claims["sub"],
-      "chainId" => claims["chain_id"],
-      "receiptJti" => claims["jti"],
-      "effectivePolicy" => Atom.to_string(Map.get(verified, :effective_policy, :ecc_only)),
-      "pqKeyId" => Map.get(verified, :pq_key_id),
-      "hasAgentBook" => not is_nil(metadata.book),
-      "hasErc8004" => not is_nil(metadata.registration),
-      "iat" => now_s,
-      "exp" => exp_s
-    })
+    ReadLease.sign(
+      %{
+        "iss" => SiwaServerWeb.Endpoint.url(),
+        "siteId" => site_id,
+        "aud" => audience,
+        "authority" => request.authority,
+        "sub" => subject(claims),
+        "walletAddress" => claims["sub"],
+        "keyId" => claims["key_id"],
+        "chainId" => claims["chain_id"],
+        "receiptJti" => claims["jti"],
+        "effectivePolicy" => Atom.to_string(Map.get(verified, :effective_policy, :ecc_only)),
+        "pqKeyId" => Map.get(verified, :pq_key_id),
+        "pqPublicKey" => pq_public_key_b64,
+        "policyVersion" => policy_version,
+        "hasAgentBook" => not is_nil(metadata.book),
+        "hasErc8004" => not is_nil(metadata.registration),
+        "iat" => now_s,
+        "exp" => exp_s
+      }
+      |> Enum.reject(fn {_k, v} -> is_nil(v) end)
+      |> Map.new()
+    )
   end
 
   defp period_end(%{period: period}), do: [DateTime.to_unix(period.ends_at, :millisecond)]

@@ -1,0 +1,29 @@
+{
+  "name": "@regents-ai/siwa-verify",
+  "version": "0.1.0",
+  "description": "Official SIWA local read-lease verifier with full RFC 9421 secp256k1 (evm-eip191) and FIPS 204 ML-DSA-65 cryptographic verification and live policy/denylist sync.",
+  "license": "MIT",
+  "type": "module",
+  "main": "./src/index.mjs",
+  "types": "./src/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./src/index.d.ts",
+      "import": "./src/index.mjs"
+    }
+  },
+  "files": [
+    "src",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  },
+  "dependencies": {
+    "@noble/curves": "^1.8.2",
+    "@noble/hashes": "^1.7.2"
+  }
+}

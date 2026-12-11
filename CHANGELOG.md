@@ -5,6 +5,12 @@ a release moves those lines under its date. Which version and commit each releas
 
 ## Unreleased
 
+## 11 December 2026, Verified 60s read-lease SDK (`@regents-ai/siwa-verify`), `/lease-state`, 8A helper fix, and Price v2 README
+
+- **Removed unverified `readOnly` cache bypass from zero-dep site helpers (8A).** `priv/static/site/siwa-site.mjs`, `priv/static/site/siwa-site.d.mts`, `priv/static/site/siwa_site.py`, and `priv/static/websites.md` now always verify every request through `POST /api/shared/siwa/http-verify` so a stolen receipt without a fresh cryptographic signature can never pass. Added 8A regression tests in `scripts/smoke_clients.py`.
+- **Cryptographically verified 60s local read-lease protocol & official `@regents-ai/siwa-verify` SDK.** Lowered default read lease TTL from `600s` to `60s`, added `pqPublicKey` (base64url raw 1,952-byte FIPS 204 `ML-DSA-65` public key), `keyId`, `authority`, and deterministic `policyVersion` to `http-verify` and signed `siwa-read-lease+jws` tokens, and added `GET /api/shared/siwa/lease-state` (keyed by `Authorization: Bearer siwa_sk_*`, exempted from `ScannerTarpit` status bursts, documented in OpenAPI & checked by `siwa_server.contract_check`). Shipped `sdk/siwa-verify/` (`@regents-ai/siwa-verify`) performing full local RFC 9421 `evm-eip191` (`secp256k1`) + native FIPS 204 `ML-DSA-65` verification, local single-use replay rejection, monotonic PQ downgrade refusal, and background `/lease-state` policy/denylist invalidation.
+- **Price v2 README alignment (8E).** Updated stale Price v1 references in `README.md` (`$99 / 1,000 agents / $0.099 / cap >= 9900`) to live Price v2 (`$0` for the first 500 active agents/mo, `$0.049`/agent above, `cap >= 0`).
+
 ## 10 December 2026, Rich per-site agent roster, per-site daily charts, and first-class Hello Card verification
 
 - **Rich per-site agent roster & enriched Overview agents.** Added additive `site_agents` table (`20261210220000_add_site_agents_daily_stats_and_event_identity_fields.exs`) and `GET /api/control/v1/sites/:id/agents` tracking per-agent `firstSeenAt`, `lastSeenAt`, `verifiedRequests`, `refusedRequests`, `effectivePolicy`, `pqKeyId`, World AgentBook (`humanId`, `agentCount`), Base ERC-8004 (`agentId`, `profileUrl`), and verified Hello Card (`pairedOn`, `name`, `person`). Enriched `GET /api/control/v1/agents` with cross-site per-agent summaries.

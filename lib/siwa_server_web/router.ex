@@ -18,7 +18,8 @@ defmodule SiwaServerWeb.Router do
         :agent_profile,
         :siwa_audience,
         :siwa_hello_card,
-        :siwa_pq_enroll
+        :siwa_pq_enroll,
+        :siwa_lease_state
       ] do
     pipeline name do
       plug :accepts, ["json"]
@@ -93,6 +94,11 @@ defmodule SiwaServerWeb.Router do
   scope "/api/shared/siwa", SiwaServerWeb do
     pipe_through :siwa_http_verify
     post "/http-verify", AgentSiwaController, :http_verify
+  end
+
+  scope "/api/shared/siwa", SiwaServerWeb do
+    pipe_through :siwa_lease_state
+    get "/lease-state", AgentSiwaController, :lease_state
   end
 
   scope "/api/shared/siwa", SiwaServerWeb do

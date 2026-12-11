@@ -11,6 +11,24 @@ defmodule SiwaServerWeb.AgentSiwaController do
     with {:ok, payload} <- verify(conn, params), do: json(conn, payload)
   end
 
+  # Authenticated with the site's `Authorization: Bearer siwa_sk_*` server key:
+  # returns the site's current policy flags, active origins, deterministic
+  # `policyVersion`, and denylist (`blockedSubjects`, `blockedHumans`) so
+  # local cryptographically-verified 60s read-lease SDKs stay fail-closed.
+  def lease_state(conn, _params) do
+    with {:ok, payload} <- lease_state_with_authorization(get_req_header(conn, "authorization")),
+         do: json(conn, payload)
+  end
+
+  defp lease_state_with_authorization([authorization]),
+    do: HttpVerifier.lease_state_for_key(bearer(authorization))
+
+  defp lease_state_with_authorization([]),
+    do: {:error, {401, "site_key_invalid", "a site server key is required"}}
+
+  defp lease_state_with_authorization(_duplicate),
+    do: {:error, {401, "site_key_invalid", "duplicate authorization header"}}
+
   defp verify(conn, params) do
     with {:ok, audience} <- named_audience(conn) do
       verify_with_authorization(get_req_header(conn, "authorization"), params, audience)

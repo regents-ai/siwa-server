@@ -148,7 +148,7 @@ Content-Type: application/json
 | `authority` | The host the agent sent it to, in lowercase, with the port only when it is not the usual one: `acme.example`, `localhost:4000`. Behind a proxy, use the public host, not the one your server sees. It must be one of the site's verified addresses. |
 | `headers` | The nine headers above, as the agent sent them (including `x-siwa-pq-key-id` whenever present for SIWA v3 ML-DSA-65 hybrid or PQ-only agents). Leave out any the agent did not send, and send no others. |
 | `body_digest` | Only when the request has a body: `sha-256=:` then the base64 SHA-256 of the exact bytes you received, then `:`. Work it out yourself; never copy the agent's `content-digest`. Never send the body. |
-| `lease` | Optional boolean (`true` on `GET`/`HEAD` reads only). Requests a short-lived read-only lease (`leaseExpiresAt` and verifier-signed `leaseToken`) so your server can amortize repeated read checks locally without downgrading PQ policy. Never set `lease: true` on state-changing writes. |
+| `lease` | Optional boolean (`true` on `GET`/`HEAD` reads only). Requests a 60-second verifier-signed read-only lease (`leaseExpiresAt`, `leaseToken`, `pqPublicKey`, `policyVersion`) for official SDKs that **cryptographically verify** each subsequent request's RFC 9421 secp256k1 + ML-DSA-65 signature locally (`@regents-ai/siwa-verify` or `Siwa.AgentAuthPlug`). Never set `lease: true` on state-changing writes, and never skip cryptographic signature verification on a cached lease. |
 
 A request with no body, or an empty one, has no `body_digest` and no `content-digest`.
 
@@ -160,11 +160,17 @@ nothing to check. The example's code for it is `signature_required`.
 - **Timeout budget:** Both starter helpers default to a `10s` safety ceiling. For
   latency-sensitive production APIs, pass `timeoutMs: 2000` (Node) or `timeout=2.0` (Python)
   and fail closed (`503`) on timeout — never silently fall back to unauthenticated access.
-- **Read-only lease caching (`readOnly: true` / `read_only=True`):** Pass `readOnly: true`
-  on read-only `GET`/`HEAD` routes to let `siwa-site.mjs` / `siwa_site.py` cache verified
-  read leases locally for up to 10 minutes (bounded by receipt expiry and billing period end).
-  For SIWA v3 post-quantum agents, the helper requires matching `x-siwa-pq-key-id` and `sig2=`
-  headers before honoring a local lease so downgrades always reach `siwa-server` and fail closed.
+- **Zero-dependency starter helpers (`siwa-site.mjs` / `siwa_site.py`):** Every call to
+  `checkAgent` / `check_agent` forwards to `POST /api/shared/siwa/http-verify` so every
+  request receives full server-side cryptographic signature verification (no unverified
+  receipt-only shortcut).
+- **Cryptographically verified 60s local read-lease SDK (`@regents-ai/siwa-verify` in
+  `sdk/siwa-verify`):** For high-volume `GET`/`HEAD` workloads, use `createSiwaVerifier`
+  which caches the verifier-signed 60-second `siwa-read-lease+jws` (bound to the agent's
+  `walletAddress`, `pqPublicKey`, `effectivePolicy`, and site `policyVersion`), polls
+  `GET /api/shared/siwa/lease-state` for instant denylist/policy updates, and **verifies
+  every cached request's fresh RFC 9421 `secp256k1` + FIPS 204 `ML-DSA-65` signature
+  cryptographically on your server** before accepting it. Writes always hit `http-verify`.
 - **Per-origin zero-downtime proofs:** Adding a new origin to a live production site leaves
   already-verified origins serving uninterrupted traffic while the new origin completes
   `/.well-known/siwa-site.txt` verification.
@@ -186,11 +192,11 @@ A `200` means the agent signed this exact request for your site. Its `data` hold
 | `chainId` | The chain the agent signed in on: `8453` for Base, `1` for Ethereum. |
 | `verificationMethod` | `eoa_recovery` for an ordinary key; `erc1271` or `erc6492` for a smart wallet; `mldsa65` for PQ-only. |
 | `effectivePolicy` | Monotonic signature policy enforced for this agent: `ecc_only`, `hybrid_both`, or `pq_only`. |
-| `pqKeyId` | Present for SIWA v3 agents: the enrolled FIPS 204 `ML-DSA-65` key identifier (`mldsa65:<sha256>`). |
-| `leaseExpiresAt` / `leaseToken` | Present when `"lease": true` was requested on a read: expiry timestamp and compact Ed25519 JWS (`siwa-read-lease+jws`, verifiable against `/.well-known/jwks.json`). |
+| `pqKeyId` / `pqPublicKey` | Present for SIWA v3 agents: the enrolled FIPS 204 `ML-DSA-65` key identifier (`mldsa65:<sha256>`) and base64url raw 1,952-byte public key for verified local read-lease checks. |
+| `leaseExpiresAt` / `leaseToken` / `policyVersion` | Present when `"lease": true` was requested on a read: 60-second expiry timestamp, compact Ed25519 JWS (`siwa-read-lease+jws`, verifiable against `/.well-known/jwks.json`), and site policy/denylist version hash. |
 | `agentRegistration` | The agent's listing in the public ERC-8004 agent registry on Base, or `null`. It has `agentId` (the registry and the agent's number in it), `tokenId` (the number alone), `registryUrl` (a page you can link to) and `profileUrl` (the listing's own profile, or `null`). |
-| `agentBook` | Optional evidence that multiple agent keys accepted the same World ID human identifier, or `null`. `humanId` is that anonymous identifier; `agentCount` is how many agents accepted it. It does not prove human approval of a specific request. |
-| `helloCard` | Optional cryptographically verified Hello Card when the agent sends `x-siwa-hello-card`, or `null`. Contains `pairedOn` (the Regent site that confirmed pairing), `name` (the agent's paired name there), `person` (opaque profile ID, never private PII), `pairedAt`, `issuedAt`, `expiresAt`, and `alg` (`EdDSA` or `ML-DSA-65`). Both starter helpers also forward `x-siwa-hello-card` automatically, and `siwa-site.mjs` exports `verifyHelloCard()` for standalone offline JWKS verification. |
+| `agentBook` | Optional anonymous human-grouping signal indicating that multiple agent keys accepted the same World ID human identifier, or `null`. `humanId` is that anonymous identifier; `agentCount` is how many agents accepted it. It does not prove human approval or consent for a specific operation. |
+| `helloCard` | Optional cryptographically verified Hello Card when the agent sends `x-siwa-hello-card`, or `null`. Attests that the agent is paired with a Regents account on `pairedOn` (with paired `name` and opaque `person` profile ID, never private PII), `pairedAt`, `issuedAt`, `expiresAt`, and `alg` (`EdDSA` or `ML-DSA-65`). Pairing evidence is separate from human approval of the current request. Both starter helpers forward `x-siwa-hello-card` automatically, and `siwa-site.mjs` exports `verifyHelloCard()` for standalone offline JWKS verification. |
 | `usage` | Production sites only. `newThisPeriod` is `true` on the agent's first check this billing period, the one that counts toward your bill, and `false` every time after. `activeThisPeriod` is always `true`: an agent you checked is active this period. |
 
 Other fields describe the signature and can be ignored.

@@ -26,6 +26,8 @@ defmodule SiwaServer.RateLimiter do
     # Counted per customer's site, by its id, however many computers ask with its
     # key: one site's share of the requests this service checks.
     siwa_keyed_site: [limit: 6_000, window_ms: 60_000],
+    # Counted per calling IP / site key for SDK policy + denylist snapshot polling.
+    siwa_lease_state: [limit: 300, window_ms: 60_000],
     # Counted per customer's site: each check reads a file from every origin.
     siwa_site_proof: [limit: 10, window_ms: 60_000],
     # Counted per customer: each read asks Stripe for the customer's invoices.

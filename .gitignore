@@ -45,3 +45,6 @@ __pycache__/
 
 # Local Playwright / e2e run artifacts.
 e2e/test-results/
+
+# Local Node SDK dependencies.
+sdk/siwa-verify/node_modules/

@@ -19,6 +19,7 @@ defmodule Mix.Tasks.SiwaServer.ContractCheck do
       MapSet.new(~w(200 400 401 404 409 413 415 429 500 502 503)),
     {"POST", "/api/shared/siwa/http-verify"} =>
       MapSet.new(~w(200 400 401 402 403 409 413 415 429 500 502 503)),
+    {"GET", "/api/shared/siwa/lease-state"} => MapSet.new(~w(200 401 429 503)),
     {"POST", "/api/shared/siwa/activity"} => MapSet.new(~w(200 400 401 413 415 429)),
     {"POST", "/api/shared/siwa/agent/register-step"} => MapSet.new(~w(200 400 413 415 429)),
     {"POST", "/api/shared/siwa/agent/registered"} =>

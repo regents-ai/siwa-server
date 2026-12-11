@@ -224,6 +224,8 @@ defmodule SiwaServerWeb.Plugs.ScannerTarpit do
        when name in ["http-verify", "activity", "hosted"],
        do: true
 
+  defp site_to_service_route?("GET", ["api", "shared", "siwa", "lease-state"]), do: true
+
   defp site_to_service_route?("POST", ["api", "stripe", "webhook"]), do: true
   defp site_to_service_route?("POST", ["api", "control", "v1", "session"]), do: true
   defp site_to_service_route?("GET", ["api", "control", "v1", "account"]), do: true

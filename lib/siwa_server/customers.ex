@@ -392,6 +392,40 @@ defmodule SiwaServer.Customers do
     end
   end
 
+  @doc "Lists per-site blocked agent entries directly by site ID (used for lease-state snapshots)."
+  @spec list_blocked_agents_for_site(String.t()) :: [SiteBlockedAgent.t()]
+  def list_blocked_agents_for_site(site_id) when is_binary(site_id) do
+    Repo.all(
+      from(b in SiteBlockedAgent,
+        where: b.site_id == ^site_id,
+        order_by: [asc: b.kind, asc: b.value]
+      ),
+      log: false
+    )
+  end
+
+  @doc """
+  Deterministic policy & denylist version hash for a site (`sha256` hex).
+  Changes whenever the site's trust policies, active origins, or denylist change
+  so local verified-read-lease SDKs can invalidate stale cached leases immediately.
+  """
+  @spec site_policy_version(Site.t(), [SiteBlockedAgent.t()]) :: String.t()
+  def site_policy_version(%Site{} = site, blocked_entries) when is_list(blocked_entries) do
+    canonical =
+      Jason.encode!(%{
+        "requirePqHybrid" => site.require_pq_hybrid == true,
+        "requireAgentBook" => site.require_agent_book == true,
+        "requireErc8004" => site.require_erc8004 == true,
+        "origins" => site |> Site.active_origins() |> Enum.sort(),
+        "blocked" =>
+          blocked_entries
+          |> Enum.map(fn entry -> "#{entry.kind}:#{entry.value}" end)
+          |> Enum.sort()
+      })
+
+    :crypto.hash(:sha256, canonical) |> Base.encode16(case: :lower)
+  end
+
   @doc "True when `subject` or `human_id` is on `site_id`'s denylist."
   @spec blocked_agent?(String.t(), String.t(), String.t() | nil) :: boolean()
   def blocked_agent?(site_id, subject, nil) do

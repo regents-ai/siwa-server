@@ -14,9 +14,6 @@ import { pathToFileURL } from "node:url";
 
 const SERVICE = process.env.SIWA_BROKER ?? "https://siwa.regents.sh";
 const DEFAULT_TIMEOUT_MS = 10_000;
-const MAX_LEASE_CACHE = 2_000;
-const MAX_LOCAL_REPLAYS = 10_000;
-const CLOCK_TOLERANCE_MS = 120_000;
 const JWKS_TTL_MS = 600_000;
 
 // The headers an agent signs (plus optional x-siwa-hello-card). Only these go to SIWA;
@@ -34,15 +31,10 @@ const SIGNED_HEADERS = [
   "content-digest",
 ];
 
-// Bounded local read-only lease cache (opt-in via `{ readOnly: true }`) & JWKS cache.
-const leaseCache = new Map();
-const localReplays = new Map();
 let jwksCache = { url: null, keys: null, expiresAtMs: 0 };
 
-/** Clears cached read-only leases, local replay entries, and cached JWKS keys. */
+/** Clears cached JWKS keys (kept as `clearLeaseCache` for backwards compatibility). */
 export function clearLeaseCache() {
-  leaseCache.clear();
-  localReplays.clear();
   jwksCache = { url: null, keys: null, expiresAtMs: 0 };
 }
 
@@ -145,8 +137,6 @@ export async function verifyHelloCard(
   return null;
 }
 
-const sha256Hex = (value) => createHash("sha256").update(value).digest("hex");
-
 const refused = (status, code, message, retryAfter = null) => ({
   refusal: { status, code, message, retryAfter },
 });
@@ -155,97 +145,6 @@ const refused = (status, code, message, retryAfter = null) => ({
 // agent learns only that it can try again; the reason stays in your log.
 const unavailable = (retryAfter = null) =>
   refused(503, "service_unavailable", "This site cannot check agent requests right now.", retryAfter);
-
-function parseTimestampMs(raw) {
-  if (!raw) return null;
-  if (/^[0-9]+$/.test(raw)) {
-    const n = Number(raw);
-    return n > 1e12 ? n : n * 1000;
-  }
-  const ms = Date.parse(raw);
-  return Number.isFinite(ms) ? ms : null;
-}
-
-function tryReadLease(key, authority, headers) {
-  const receipt = headers["x-siwa-receipt"];
-  const signature = headers["x-siwa-signature"];
-  const sigInput = headers["x-siwa-signature-input"] ?? "";
-  if (!key || !receipt || !signature) return null;
-
-  const helloCard = headers["x-siwa-hello-card"] ?? "";
-  const cacheKey = sha256Hex(`${key}\n${authority}\n${receipt}\n${helloCard}`);
-  const entry = leaseCache.get(cacheKey);
-  if (!entry) return null;
-
-  const now = Date.now();
-  if (now >= entry.expiresAtMs) {
-    leaseCache.delete(cacheKey);
-    return null;
-  }
-
-  const wallet = (headers["x-agent-wallet-address"] ?? "").toLowerCase();
-  const chainId = Number(headers["x-agent-chain-id"]);
-  if (wallet !== entry.agent.walletAddress || chainId !== entry.agent.chainId) {
-    return null;
-  }
-
-  // Never downgrade a PQ-enrolled agent locally: require matching PQ key id & sig2.
-  if (entry.agent.effectivePolicy && entry.agent.effectivePolicy !== "ecc_only") {
-    if (
-      headers["x-siwa-pq-key-id"] !== entry.agent.pqKeyId ||
-      !sigInput.includes("sig2=") ||
-      !signature.includes("sig2=")
-    ) {
-      return null;
-    }
-  }
-
-  const tsMs = parseTimestampMs(headers["x-timestamp"]);
-  if (tsMs === null || Math.abs(now - tsMs) > CLOCK_TOLERANCE_MS) {
-    return null;
-  }
-
-  const sigKey = sha256Hex(`${cacheKey}\n${signature}`);
-  const seenUntil = localReplays.get(sigKey);
-  if (seenUntil && seenUntil > now) {
-    return refused(401, "replayed_request", "This signed request has already been used.");
-  }
-
-  if (localReplays.size >= MAX_LOCAL_REPLAYS) {
-    for (const [k, exp] of localReplays) {
-      if (exp <= now || localReplays.size >= MAX_LOCAL_REPLAYS) localReplays.delete(k);
-      if (localReplays.size < MAX_LOCAL_REPLAYS * 0.8) break;
-    }
-  }
-  localReplays.set(sigKey, now + CLOCK_TOLERANCE_MS);
-
-  // Refresh LRU order
-  leaseCache.delete(cacheKey);
-  leaseCache.set(cacheKey, entry);
-
-  return { agent: { ...entry.agent, leased: true } };
-}
-
-function storeReadLease(key, authority, headers, agent) {
-  const receipt = headers["x-siwa-receipt"];
-  const signature = headers["x-siwa-signature"];
-  if (!key || !receipt || !agent?.leaseExpiresAt) return;
-
-  const expiresAtMs = Date.parse(agent.leaseExpiresAt);
-  if (!Number.isFinite(expiresAtMs) || expiresAtMs <= Date.now()) return;
-
-  const helloCard = headers["x-siwa-hello-card"] ?? "";
-  const cacheKey = sha256Hex(`${key}\n${authority}\n${receipt}\n${helloCard}`);
-  if (leaseCache.size >= MAX_LEASE_CACHE && !leaseCache.has(cacheKey)) {
-    const oldest = leaseCache.keys().next().value;
-    if (oldest !== undefined) leaseCache.delete(oldest);
-  }
-  leaseCache.set(cacheKey, { agent, expiresAtMs });
-
-  if (signature) {
-    localReplays.set(sha256Hex(`${cacheKey}\n${signature}`), Date.now() + CLOCK_TOLERANCE_MS);
-  }
-}
 
 /**
  * Asks SIWA whether an agent signed this exact request for your site.
@@ -256,15 +155,16 @@ function storeReadLease(key, authority, headers, agent) {
  * Options:
  * - `key`: site server key (`SIWA_SERVER_KEY` unless given)
  * - `host`: public host agents send to, for a server behind a proxy
- * - `readOnly`: when `true` on `GET`/`HEAD` requests, requests a short-lived read
- *   lease from SIWA and caches it locally (including PQ-enrolled agents) to amortize
- *   verifier round-trips. Always keep `false` (default) for mutations and writes.
+ * - `readOnly`: ignored by this zero-dependency helper so every request receives full
+ *   cryptographic signature verification through `http-verify`. For sub-millisecond
+ *   local read caching with full RFC 9421 secp256k1 + ML-DSA-65 cryptographic
+ *   verification and denylist sync, use `@regents-ai/siwa-verify` (`sdk/siwa-verify`).
  * - `timeoutMs`: verifier request timeout in milliseconds (default 10000; 1500–2500
  *   recommended for latency-sensitive production APIs).
  */
 export async function checkAgent(
   request,
-  { key = process.env.SIWA_SERVER_KEY, host, readOnly = false, timeoutMs = DEFAULT_TIMEOUT_MS } = {},
+  { key = process.env.SIWA_SERVER_KEY, host, readOnly: _readOnly = false, timeoutMs = DEFAULT_TIMEOUT_MS } = {},
 ) {
   if (!request.headers.has("x-siwa-signature")) {
     return refused(401, "signature_required", "This needs a signed agent request.");
@@ -281,19 +181,12 @@ export async function checkAgent(
   const authority = (host ?? url.host).toLowerCase();
   const method = request.method.toUpperCase();
   const body = Buffer.from(await request.clone().arrayBuffer());
-  const canLease = readOnly && (method === "GET" || method === "HEAD") && body.length === 0;
-
-  if (canLease) {
-    const leased = tryReadLease(key, authority, headers);
-    if (leased) return leased;
-  }
 
   const check = {
     method,
     path: url.pathname + url.search,
     authority,
     headers,
-    ...(canLease ? { lease: true } : {}),
   };
 
   if (body.length > 0) {
@@ -318,7 +211,6 @@ export async function checkAgent(
   const said = await answer.json().catch(() => null);
 
   if (answer.status === 200 && said !== null) {
-    if (canLease) storeReadLease(key, authority, headers, said.data);
     return { agent: said.data };
   }
 

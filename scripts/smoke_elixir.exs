@@ -865,8 +865,70 @@ try do
   {:ok, sb_events_latest} = Customers.list_site_events(did_pol, sb_site.id, %{"limit" => "5"})
   hc_ev = Enum.find(sb_events_latest, &(&1.path == "/api/hc-check"))
   assert.(not is_nil(hc_ev) and hc_ev.hello_card_paired_on == "regents" and hc_ev.hello_card_person == "rg_person_smoke_42", "SiteVerificationEvent must persist Hello Card metadata")
+
+  IO.puts("  -> 14. GET /api/shared/siwa/lease-state, 60s PQ leaseToken & policyVersion drift")
+  conn_ls_unauth =
+    Plug.Test.conn(:get, "/api/shared/siwa/lease-state")
+    |> SiwaServerWeb.Endpoint.call(SiwaServerWeb.Endpoint.init([]))
+  assert.(conn_ls_unauth.status == 401, "lease-state without server key must return 401")
+
+  conn_ls1 =
+    Plug.Test.conn(:get, "/api/shared/siwa/lease-state")
+    |> Plug.Conn.put_req_header("authorization", "Bearer #{sb_key}")
+    |> SiwaServerWeb.Endpoint.call(SiwaServerWeb.Endpoint.init([]))
+  assert.(conn_ls1.status == 200, "lease-state with valid key must return 200, got #{conn_ls1.status}")
+  ls1 = Jason.decode!(conn_ls1.resp_body)["data"]
+  assert.(ls1["siteId"] == sb_site.id and ls1["leaseSeconds"] == 60, "lease-state must advertise 60s lease")
+  assert.(is_binary(ls1["policyVersion"]) and byte_size(ls1["policyVersion"]) == 64, "policyVersion must be sha256 hex")
+  assert.(ls1["blockedSubjects"] == [], "blockedSubjects starts empty")
+
+  # Verify PQ-enrolled hybrid_both read with lease: true returns pqPublicKey + policyVersion in data & leaseToken JWS
+  {:ok, %{"data" => pq_nonce}} = Wallet.issue_nonce(%{"wallet_address" => pq_addr, "chain_id" => 8453, "audience" => "policy-sb"})
+  {:ok, pq_login_sig} = Siwa.LocalSigner.sign_message(pq_signer, pq_nonce["message"])
+  {:ok, %{"data" => pq_ver}} =
+    Wallet.verify(%{
+      "wallet_address" => pq_addr,
+      "chain_id" => 8453,
+      "audience" => "policy-sb",
+      "nonce" => pq_nonce["nonce"],
+      "message" => pq_nonce["message"],
+      "signature" => pq_login_sig
+    })
+  pq_session = %{receipt: pq_ver["receipt"], key_id: pq_ver["keyId"], wallet_address: pq_addr, chain_id: 8453}
+  {:ok, pq_read_req} =
+    Siwa.HybridRequestAuth.sign_request(
+      %{method: "GET", path: "/api/pq-lease", authority: "localhost:4123", headers: %{}},
+      pq_session,
+      policy: :pq_only,
+      pq_private_key: k2_priv,
+      pq_key_id: k2_id
+    )
+  {:ok, %{"data" => pq_lease_data}} =
+    HttpVerifier.verify_for_key(
+      %{"method" => "GET", "path" => "/api/pq-lease", "authority" => "localhost:4123", "headers" => pq_read_req.headers, "lease" => true},
+      sb_key,
+      "policy-sb"
+    )
+  expected_k2_b64 = Base.url_encode64(k2_pub, padding: false)
+  assert.(pq_lease_data["pqPublicKey"] == expected_k2_b64, "http-verify must return base64url pqPublicKey")
+  assert.(pq_lease_data["policyVersion"] == ls1["policyVersion"], "http-verify policyVersion must match /lease-state")
+  assert.(is_binary(pq_lease_data["leaseToken"]), "PQ read lease must include signed leaseToken JWS")
+  [_, lease_pay_b64, _] = String.split(pq_lease_data["leaseToken"], ".")
+  lease_claims = lease_pay_b64 |> Base.url_decode64!(padding: false) |> Jason.decode!()
+  assert.(lease_claims["pqPublicKey"] == expected_k2_b64 and lease_claims["policyVersion"] == ls1["policyVersion"] and lease_claims["effectivePolicy"] == "pq_only", "leaseToken JWS must bind pqPublicKey, policyVersion, and effectivePolicy")
+
+  # Blocking an agent must immediately change policyVersion and appear in /lease-state
+  {:ok, block_row} = Customers.block_agent(did_pol, sb_site.id, %{"kind" => "subject", "value" => sb_subject, "reason" => "smoke"})
+  conn_ls2 =
+    Plug.Test.conn(:get, "/api/shared/siwa/lease-state")
+    |> Plug.Conn.put_req_header("authorization", "Bearer #{sb_key}")
+    |> SiwaServerWeb.Endpoint.call(SiwaServerWeb.Endpoint.init([]))
+  ls2 = Jason.decode!(conn_ls2.resp_body)["data"]
+  assert.(ls2["policyVersion"] != ls1["policyVersion"], "blocking an agent must change policyVersion")
+  assert.(sb_subject in ls2["blockedSubjects"], "blocked agent must appear in /lease-state blockedSubjects")
+  {:ok, _} = Customers.unblock_agent(did_pol, sb_site.id, block_row.id)
 after
   Application.put_env(:siwa_server, :siwa, orig_siwa_hc)
 end
 
-IO.puts("  OK: smoke_elixir.exs passed all 13 sections")
+IO.puts("  OK: smoke_elixir.exs passed all 14 sections")

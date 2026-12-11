@@ -399,13 +399,15 @@ production) is shown once, when made; the server keeps only its SHA-256 hash and
 19 characters. A site has at most 5 keys that are not revoked. A body may hold only the
 fields its route names, and a query only the parameters its route names.
 
-**Price and cap.** A billing period's fee is 99 dollars for up to 1,000 agents, then 9.9
-cents for each agent after, worked out in tenths of a cent so it stays exact: `feeCents` is
-a string with one decimal place, such as `"9900.0"`. `capCents` is the most the customer
-pays in one period, or null for no cap; it is at least `9900` and is set on the customer and
+**Price and cap (Price v2).** A billing period's base fee is `$0.00` for up to 500 unique
+active agents per company per month (with a Stripe payment method on file), then `$0.049`
+(4.9 cents) for each unique active agent after, worked out in tenths of a cent so it stays
+exact: `feeCents` is a string with one decimal place, such as `"0.0"` or `"2450.0"`.
+`capCents` is the most the customer pays in one period, or null for no cap; it is at least
+`0` (setting `0` caps strictly at the 500 free active agents) and is set on the customer and
 its current period together, and never below the fee that period has already reached.
-`maxAgents` is the most agents the cap pays for (`1000 + (capCents × 10 − 99000) ÷ 99`,
-rounded down). A new period takes the customer's cap when it opens.
+`maxAgents` is the most agents the cap pays for (`500 + (capCents × 10) ÷ 49`, rounded
+down). A new period takes the customer's cap when it opens.
 
 **Origin proof.** A production site takes agents only once its company has proven every
 one of its origins is its own. Each site has a token, made when the site is made, that
@@ -438,10 +440,11 @@ resolved twice; a redirect is never followed; nothing is retried; and the read s
 
 | Agents | Fee (cents) | Cap (cents) | Most agents |
 | --- | --- | --- | --- |
-| 0 to 1,000 | 9900.0 | 9900 | 1,000 |
-| 1,001 | 9909.9 | 10000 | 1,010 |
-| 2,000 | 19800.0 | 19800 | 2,000 |
-| 10,000 | 99000.0 | 99000 | 10,000 |
+| 0 to 500 | 0.0 | 0 | 500 |
+| 501 | 4.9 | 5 | 501 |
+| 1,000 | 2450.0 | 2450 | 1,000 |
+| 2,500 | 9800.0 | 9800 | 2,500 |
+| 10,000 | 46550.0 | 46550 | 10,000 |
 
 | Route | Body | Success |
 | --- | --- | --- |
@@ -476,8 +479,8 @@ POST /api/control/v1/customer   {"name":"Acme"}
 PATCH /api/control/v1/customer   {"name":"Acme Labs"}
 200 {"code":"customer_updated","data":{"id":"551352af-...","name":"Acme Labs","kind":"paid","capCents":null,"createdAt":"...","updatedAt":"..."}}
 
-PUT /api/control/v1/cap   {"capCents":10000}
-200 {"code":"cap_updated","data":{"customer":{"id":"551352af-...","capCents":10000, ...},"usage":{"periodStartsAt":"2026-11-01T00:00:00Z","periodEndsAt":"2026-12-01T00:00:00Z","activeAgents":2,"includedAgents":1000,"feeCents":"9900.0","capCents":10000,"maxAgents":1010}}}
+PUT /api/control/v1/cap   {"capCents":2450}
+200 {"code":"cap_updated","data":{"customer":{"id":"551352af-...","capCents":2450, ...},"usage":{"periodStartsAt":"2026-11-01T00:00:00Z","periodEndsAt":"2026-12-01T00:00:00Z","activeAgents":2,"includedAgents":500,"feeCents":"0.0","capCents":2450,"maxAgents":1000}}}
 
 GET /api/control/v1/agents?limit=2
 200 {"code":"agents","data":{"agents":[{"subject":"eip155:8453:0x5f...","firstVerifiedAt":"2026-11-14T06:58:02.114071Z","firstSiteId":"204cdfd8-..."},{"subject":"eip155:8453:0x1c...","firstVerifiedAt":"2026-11-14T06:57:40.552310Z","firstSiteId":"204cdfd8-..."}],"next":"MTc2MzEwMzQ2MDU1MjMxMC4..."}}
@@ -543,7 +546,7 @@ field's reasons:
 | 409 | `subscription_exists` | `POST /billing/checkout` while the customer's subscription is `active`, `trialing` or `past_due`. |
 | 409 | `billing_not_needed` | `POST /billing/checkout` for an internal customer, which is not billed. |
 | 409 | `billing_not_started` | `POST /billing/portal` before the customer's first checkout. |
-| 422 | `control_fields_invalid` | A field broke its rule; `fields` says which and why. On `PUT /cap`, a cap below 9900 or below the fee this period has already reached; on `GET /agents`, a `limit` outside 1 to 200 or an `after` this list did not give; on `GET /billing/invoices`, a `limit` outside 1 to 50 or an `after` that is not an invoice id; on the billing pages, a `returnUrl` that is not https on one of `SIWA_PORTAL_ORIGINS`. |
+| 422 | `control_fields_invalid` | A field broke its rule; `fields` says which and why. On `PUT /cap`, a cap below 0 or below the fee this period has already reached; on `GET /agents`, a `limit` outside 1 to 200 or an `after` this list did not give; on `GET /billing/invoices`, a `limit` outside 1 to 50 or an `after` that is not an invoice id; on the billing pages, a `returnUrl` that is not https on one of `SIWA_PORTAL_ORIGINS`. |
 | 429 | `rate_limited` | `POST /session` more than 600 times a minute from one computer, `POST /sites/{id}/proof` more than 10 times a minute for one site, or `GET /billing/invoices` more than 30 times a minute for one customer; `retry-after` says when to try again. |
 | 502 | `billing_provider_failed` | A billing route: Stripe did not answer as expected. Nothing changed here. |
 | 503 | `control_not_configured` | The Privy settings are not set on this server. |
@@ -558,8 +561,8 @@ Internal customers are not billed and count by calendar month as before.
 **Subscribing.** The site sends its person to `POST /billing/checkout`'s page. The first
 call makes the customer's Stripe customer, named with the customer's name, with its SIWA id
 in its metadata and no email, and every later call uses it. The page subscribes it to the
-one SIWA price: 99 dollars a month for up to 1,000 agents, then 9.9 cents for each agent
-after. `POST /billing/portal` opens Stripe's billing page for it. Both send the person back
+SIWA Price v2 plan: `$0.00` a month for up to 500 unique active agents, then 4.9 cents
+(`$0.049`) for each unique active agent after. `POST /billing/portal` opens Stripe's billing page for it. Both send the person back
 to `returnUrl`, which must be https on one of `SIWA_PORTAL_ORIGINS` exactly.
 
 **Periods.** Each billing period is the subscription's current period as Stripe gives it.
