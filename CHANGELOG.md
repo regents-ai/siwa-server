@@ -5,6 +5,8 @@ a release moves those lines under its date. Which version and commit each releas
 
 ## Unreleased
 
+## 12 December 2026, agent and site guides
+
 - The guides explain how to restore an enrolled agent key, when to rotate it, and which
   site helpers are ready to use. The README links to a separate server reference.
 
