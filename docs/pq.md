@@ -98,21 +98,34 @@ alone can never swap out or downgrade a PQ-protected agent.
 
 | Operation | Endpoints | Security Invariant |
 | --- | --- | --- |
-| **Inspect Status** | `GET /api/shared/siwa/pq/status?wallet_address=...&chain_id=...` | Reconciles client `pq_key.json` against server truth (`effectivePolicy`, active `pqKeyId` list, `revokedCount`). |
+| **Inspect Status** | `GET /api/shared/siwa/pq/status?wallet_address=...&chain_id=...` | Reports server state for comparison with the local key (`effectivePolicy`, active `pqKeyId` list, `revokedCount`). |
 | **Zero-Downtime Key Rotation** | `POST /api/shared/siwa/pq/rotate-challenge` → `POST /api/shared/siwa/pq/rotate` | Requires `new_pq_signature` (`"siwa-v3-rotate-new\n" + msg`), `current_pq_signature` (`"siwa-v3-rotate-current\n" + msg`), and `ecc_signature` in `hybrid_both`. Inherits `high_water_policy` & `alg_version`. Set `revoke_previous: false` for overlap or `true` for atomic swap. |
 | **Downgrade-Safe Revocation** | `POST /api/shared/siwa/pq/revoke-challenge` → `POST /api/shared/siwa/pq/revoke` | Requires a **different** surviving active `authorizing_pq_key_id` signing `"siwa-v3-revoke\n" + msg`. Refuses to revoke the last active PQ key (`409 pq_last_credential_cannot_revoke`)—rotate in a replacement key first. |
 | **Monotonic Policy Upgrade** | `POST /api/shared/siwa/pq/policy-challenge` → `POST /api/shared/siwa/pq/policy` | Ratchets `hybrid_both` → `pq_only` across all active credentials after dual PoP (`"siwa-v3-policy\n" + msg` + ECC). Any downgrade request fails with `409 algorithm_downgrade_refused`. |
 
 ### Reference CLI Commands (`siwa_agent.py` & `siwa-agent.mjs`)
 
+Check the existing identity before making any changes. Both clients accept the same
+commands. For example, with the Python client already downloaded, run
+
 ```bash
-uv run https://siwa.regents.sh/agent/siwa_agent.py pq-enroll
-uv run https://siwa.regents.sh/agent/siwa_agent.py pq-status
-uv run https://siwa.regents.sh/agent/siwa_agent.py pq-rotate          # atomic swap
-uv run https://siwa.regents.sh/agent/siwa_agent.py pq-rotate --keep-previous
-uv run https://siwa.regents.sh/agent/siwa_agent.py pq-revoke --pq-key-id mldsa65:...
-uv run https://siwa.regents.sh/agent/siwa_agent.py pq-upgrade         # hybrid_both -> pq_only
+uv run siwa_agent.py pq-status
 ```
+
+Compare `localPqKeyId` with the server's active keys. A missing or invalid file does
+not establish first enrollment. An invalid file can prevent the status check itself.
+For an enrolled identity, check `SIWA_AGENT_HOME` (default `~/.siwa-agent`) and restore
+a trusted copy of `pq_key.json` for that wallet and chain. Confirm the restored key is
+active. If you cannot confirm this, stop and ask the owner. After an interruption,
+check status before retrying.
+
+| Goal | Choose one operation |
+| --- | --- |
+| First enrollment | `pq-enroll` binds the first key. `--force` cannot replace an enrolled key. |
+| Change an active key | `pq-rotate` requires the enrolled file and revokes the previous key by default. |
+| Keep both active during a transition | Use `pq-rotate --keep-previous` instead of the default rotation. |
+| End the overlap | Confirm the new key is active, then use it to authorize `pq-revoke --pq-key-id ID` with the old key's ID. |
+| Require PQ-only policy | `pq-upgrade` is a separate, irreversible decision. |
 
 ---
 
@@ -126,7 +139,8 @@ uv run https://siwa.regents.sh/agent/siwa_agent.py pq-upgrade         # hybrid_b
   `leaseExpiresAt` (capped at `min(now + 60s, receipt_exp, billing_period_end)`) plus a compact
   JWS `leaseToken` (`typ: "siwa-read-lease+jws"`, and optional `leaseTokenPq`) binding
   `siteId`, `aud`, `sub`, `receiptJti`, `effectivePolicy`, and `pqKeyId`.
-- **Anti-Downgrade Rule in the Site SDK (`@regents-ai/siwa-verify`):**
+- **Downgrade protection in the [Node verifier source](https://github.com/regents-ai/siwa-server/tree/main/sdk/siwa-verify).**
+  `@regents-ai/siwa-verify` is unpublished on npm.
   When `readOnly: true` hits a cached lease for a `hybrid_both` or `pq_only` agent, the SDK
   **requires** the incoming request to present the exact leased `x-siwa-pq-key-id` and `sig2=`
   in both `x-siwa-signature-input` and `x-siwa-signature`, and refuses an ECC-only request

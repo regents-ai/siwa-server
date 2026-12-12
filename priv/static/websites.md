@@ -6,8 +6,10 @@ about each request, and SIWA answers with the agent that signed it: the same cal
 every visit, for as long as the agent keeps its key.
 
 Agents need no account, password or API key on your site, and they pay nothing to sign in.
-Your company pays, once a billing period, for each agent it lets in. This guide covers
-everything your server does.
+Your server keeps a site key and decides what each verified caller can do. Practice on
+`localhost` is free. Production requires a payment method and includes 500 unique active
+agents per company per month. Each additional agent costs $0.049. There is no per-request
+charge. [Rate limits](#limits) apply.
 
 ## Start
 
@@ -25,7 +27,7 @@ There are two kinds of site, and each has its own kind of key:
 | Site | Address | Key | Billed |
 | --- | --- | --- | --- |
 | Practice | `http://localhost:<port>`, on your own computer | `siwa_sk_test_...` | Never |
-| Production | `https://` and your host | `siwa_sk_live_...` | Yes |
+| Production | `https://` and your host | `siwa_sk_live_...` | [Above 500 agents](#billing) |
 
 Start with a practice site. It needs no subscription and no proof of its address.
 
@@ -43,30 +45,30 @@ This runs a practice site on your computer and sends it one signed request. You 
 20 or Python 3.11, or newer, for the site, and `uv` or Node for the agent client.
 
 Start the example site on the port in your practice site's address, with the test key in
-the `SIWA_SERVER_KEY` environment variable. Take the key from wherever you keep secrets;
-here it is in a file only you can read:
+the `SIWA_SERVER_KEY` environment variable. The examples assume you have already set it
+in the server environment. Keep it out of client code and shell history.
 
 ```bash
 curl -fsSO https://siwa.regents.sh/site/siwa-site.mjs
-SIWA_SERVER_KEY="$(cat <key file>)" node siwa-site.mjs 4000
+node siwa-site.mjs 4000
 ```
 
 The same site in Python, with nothing to install:
 
 ```bash
 curl -fsSO https://siwa.regents.sh/site/siwa_site.py
-SIWA_SERVER_KEY="$(cat <key file>)" python3 siwa_site.py 4000
+python3 siwa_site.py 4000
 ```
 
 The port must be the one in the site's address. To use another, change the address on the
 site's page first.
 
-In another shell, make an agent and send a request, naming your site's handle:
+In another shell, follow the [agent guide](https://siwa.regents.sh/skill.md) to download
+the Python client and choose a signing identity. If you already have an identity, keep using
+it. Replace `your-handle` and the port with the values for your practice site.
 
 ```bash
-curl -fsSO https://siwa.regents.sh/agent/siwa_agent.py
-uv run siwa_agent.py keygen
-uv run siwa_agent.py request GET http://localhost:4000/api/hello --handle <handle>
+uv run siwa_agent.py request GET http://localhost:4000/api/hello --handle your-handle
 ```
 
 The agent client prints your site's answer:
@@ -148,7 +150,7 @@ Content-Type: application/json
 | `authority` | The host the agent sent it to, in lowercase, with the port only when it is not the usual one: `acme.example`, `localhost:4000`. Behind a proxy, use the public host, not the one your server sees. It must be one of the site's verified addresses. |
 | `headers` | The nine headers above, as the agent sent them (including `x-siwa-pq-key-id` whenever present for SIWA v3 ML-DSA-65 hybrid or PQ-only agents). Leave out any the agent did not send, and send no others. |
 | `body_digest` | Only when the request has a body: `sha-256=:` then the base64 SHA-256 of the exact bytes you received, then `:`. Work it out yourself; never copy the agent's `content-digest`. Never send the body. |
-| `lease` | Optional boolean (`true` on `GET`/`HEAD` reads only). Requests a 60-second verifier-signed read-only lease (`leaseExpiresAt`, `leaseToken`, `pqPublicKey`, `policyVersion`) for official SDKs that **cryptographically verify** each subsequent request's RFC 9421 secp256k1 + ML-DSA-65 signature locally (`@regents-ai/siwa-verify` or `Siwa.AgentAuthPlug`). Never set `lease: true` on state-changing writes, and never skip cryptographic signature verification on a cached lease. |
+| `lease` | Optional boolean (`true` on `GET`/`HEAD` reads only). Requests a 60-second verifier-signed read-only lease (`leaseExpiresAt`, `leaseToken`, `pqPublicKey`, `policyVersion`) for verifiers that **cryptographically verify** each subsequent request's RFC 9421 secp256k1 + ML-DSA-65 signature locally (see the local reads section below). Never set `lease: true` on state-changing writes, and never skip cryptographic signature verification on a cached lease. |
 
 A request with no body, or an empty one, has no `body_digest` and no `content-digest`.
 
@@ -164,13 +166,12 @@ nothing to check. The example's code for it is `signature_required`.
   `checkAgent` / `check_agent` forwards to `POST /api/shared/siwa/http-verify` so every
   request receives full server-side cryptographic signature verification (no unverified
   receipt-only shortcut).
-- **Cryptographically verified 60s local read-lease SDK (`@regents-ai/siwa-verify` in
-  `sdk/siwa-verify`):** For high-volume `GET`/`HEAD` workloads, use `createSiwaVerifier`
-  which caches the verifier-signed 60-second `siwa-read-lease+jws` (bound to the agent's
-  `walletAddress`, `pqPublicKey`, `effectivePolicy`, and site `policyVersion`), polls
-  `GET /api/shared/siwa/lease-state` for instant denylist/policy updates, and **verifies
-  every cached request's fresh RFC 9421 `secp256k1` + FIPS 204 `ML-DSA-65` signature
-  cryptographically on your server** before accepting it. Writes always hit `http-verify`.
+- **Optional local reads.** The [Node verifier](https://github.com/regents-ai/siwa-server/tree/main/sdk/siwa-verify)
+  is available as source only. `@regents-ai/siwa-verify` is unpublished on npm.
+  For high-volume `GET` and `HEAD` requests, `createSiwaVerifier` can use a signed lease
+  for up to 60 seconds. It verifies each fresh signature locally. With `startPolicySync()`
+  enabled, it checks `GET /api/shared/siwa/lease-state` for policy and denylist changes
+  every 30 seconds by default. Writes and smart-wallet checks always go to `http-verify`.
 - **Per-origin zero-downtime proofs:** Adding a new origin to a live production site leaves
   already-verified origins serving uninterrupted traffic while the new origin completes
   `/.well-known/siwa-site.txt` verification.
@@ -193,7 +194,7 @@ A `200` means the agent signed this exact request for your site. Its `data` hold
 | `verificationMethod` | `eoa_recovery` for an ordinary key; `erc1271` or `erc6492` for a smart wallet; `mldsa65` for PQ-only. |
 | `effectivePolicy` | Monotonic signature policy enforced for this agent: `ecc_only`, `hybrid_both`, or `pq_only`. |
 | `pqKeyId` / `pqPublicKey` | Present for SIWA v3 agents: the enrolled FIPS 204 `ML-DSA-65` key identifier (`mldsa65:<sha256>`) and base64url raw 1,952-byte public key for verified local read-lease checks. |
-| `leaseExpiresAt` / `leaseToken` / `policyVersion` | Present when `"lease": true` was requested on a read: 60-second expiry timestamp, compact Ed25519 JWS (`siwa-read-lease+jws`, verifiable against `/.well-known/jwks.json`), and site policy/denylist version hash. |
+| `leaseExpiresAt` / `leaseToken` / `policyVersion` | When a read lease is granted, the response includes its expiry (up to 60 seconds), compact Ed25519 JWS (`siwa-read-lease+jws`, verifiable against `/.well-known/jwks.json`), and site policy/denylist version hash. |
 | `agentRegistration` | The agent's listing in the public ERC-8004 agent registry on Base, or `null`. It has `agentId` (the registry and the agent's number in it), `tokenId` (the number alone), `registryUrl` (a page you can link to) and `profileUrl` (the listing's own profile, or `null`). |
 | `agentBook` | Optional anonymous human-grouping signal indicating that multiple agent keys accepted the same World ID human identifier, or `null`. `humanId` is that anonymous identifier; `agentCount` is how many agents accepted it. It does not prove human approval or consent for a specific operation. |
 | `helloCard` | Optional cryptographically verified Hello Card when the agent sends `x-siwa-hello-card`, or `null`. Attests that the agent is paired with a Regents account on `pairedOn` (with paired `name` and opaque `person` profile ID, never private PII), `pairedAt`, `issuedAt`, `expiresAt`, and `alg` (`EdDSA` or `ML-DSA-65`). Pairing evidence is separate from human approval of the current request. Both starter helpers forward `x-siwa-hello-card` automatically, and `siwa-site.mjs` exports `verifyHelloCard()` for standalone offline JWKS verification. |
@@ -277,8 +278,8 @@ A production site takes agents once two things are true.
 
 1. **Address.** The site's address is proven. Its page shows a token and a file address,
    `https://<your host>/.well-known/siwa-site.txt`. Publish a file there holding exactly
-   the token and nothing else, then press **Check**. The page shows **Proven**. Changing
-   the site's addresses sets it back to **Not proven**.
+   the token and nothing else, then press **Check**. Repeat for each new address.
+   Existing verified addresses stay active while a new address awaits proof.
 2. **Subscription.** Your company is subscribed, on **Billing**.
 
 Then make a key on the production site's page (`siwa_sk_live_...`) and give your server

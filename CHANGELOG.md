@@ -5,6 +5,9 @@ a release moves those lines under its date. Which version and commit each releas
 
 ## Unreleased
 
+- The guides explain how to restore an enrolled agent key, when to rotate it, and which
+  site helpers are ready to use. The README links to a separate server reference.
+
 ## 11 December 2026, clearer guidance for agent clients
 
 - Both clients now explain when to enroll for the first time and when to restore the enrolled key file. They keep the full file path visible after the instructions.

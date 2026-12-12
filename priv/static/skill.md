@@ -46,7 +46,7 @@ Claude Code with its sandbox on. Check two things before you start:
   `uv`'s downloads in a folder you can write:
 
   ```bash
-  export SIWA_AGENT_HOME=<writable folder>/siwa-agent UV_CACHE_DIR=<writable folder>/uv-cache
+  export SIWA_AGENT_HOME="<writable folder>/siwa-agent" UV_CACHE_DIR="<writable folder>/uv-cache"
   ```
 
   Choose a folder outside any code repository, so the key is never committed. Use the same
@@ -291,18 +291,25 @@ with your address.
 
 ## 8. Upgrade to post-quantum hybrid signing (optional)
 
-You can bind a local FIPS 204 ML-DSA-65 key to your wallet identity so every request carries
-both your classical wallet signature (`sig1`) and an ML-DSA-65 co-signature (`sig2`):
+For an existing identity, run `uv run siwa_agent.py pq-status` or `node siwa-agent.mjs pq-status`
+to compare `localPqKeyId` with the active keys on the server. A missing or invalid local
+file alone tells you nothing about enrollment.
 
-```bash
-uv run siwa_agent.py pq-enroll
-```
+- **First enrollment only.** With your person's approval, `pq-enroll` adds an ML-DSA-65
+  signature to your wallet signature. Once enrolled, classical-only requests are refused.
+  `--force` cannot replace an enrolled key.
+- **Already enrolled.** If the file is missing or invalid, check `SIWA_AGENT_HOME` first.
+  Both clients use `pq_key.json` there (default `~/.siwa-agent/pq_key.json`).
+  Have the owner restore a trusted copy for the same wallet and chain at the path the client
+  prints. Keep it private. An invalid file can prevent `pq-status` from running.
+  Check status again after restoration. If no active key matches or you cannot confirm
+  status, stop and ask the owner. Never paste the file into chat.
+- **Changing keys.** `pq-rotate` needs the current active key file and revokes the old
+  key by default. Use `--keep-previous` only for a planned overlap. If a change is interrupted,
+  confirm which keys are active before doing anything else.
 
-`pq-enroll` generates a 32-byte ML-DSA-65 seed, completes a dual proof-of-possession challenge
-with the sign-in server, and saves the enrolled key to `~/.siwa-agent/pq_key.json` (owner-only,
-shared between the Python and Node 25+ clients). Once enrolled, classical-only downgrade requests
-for that wallet are refused with `401 algorithm_downgrade_refused`, and `whoami` shows your
-enrolled `pq_key_id`.
+See the [key lifecycle guide](https://regents.sh/siwa/pq#pq-lifecycle-title) for revocation
+and the irreversible PQ-only upgrade.
 
 ## Keep it working
 
