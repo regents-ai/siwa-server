@@ -7,6 +7,7 @@ the version before it. Times are UTC.
 
 | Fly version | Commit | Released | Notes |
 | --- | --- | --- | --- |
+| v141 | f1bbfc1 | 2026-12-12 06:47Z | Clarified the Node requirement for native post-quantum signing. Both machines passed health checks. All nine public files matched. No client or server behavior changed. Rollback v140. |
 | v140 | 9fbd28e | 2026-12-12 06:28Z | Updated the public agent, key recovery and website guides. Both machines passed health checks and all nine public files matched. The client downloads are unchanged from v139. |
 | v139 | 604d4a6 | 2026-12-11 22:56Z | Python and JavaScript clients now distinguish first enrollment from recovery. Updated HPAX and WebSock patch versions. Both machines passed health checks and all nine public files matched. |
 | v138 | 8045009 | 2026-12-11 11:16Z | Refusal help names `pq-rotate` where it said `pq-enroll --force` (`algorithm_downgrade_refused`, the post-quantum signature refusals, `pq_key_already_enrolled`) and `pq_already_enrolled` gains a next step; `/pq.md` says read leases last 60 seconds. Also carries `9160888` and the `@regents-ai/siwa-verify` fixes (refusal shape, v3 replay key, no post-quantum lease on a runtime without ML-DSA-65), which reach sites only when the package is published; it is not published. No migration, setting or secret change. `make check` exit 0. Live check: both machines on `8045009`, `/readyz` ready, every served file matches git. Rollback: v137 image (`718964f`). |

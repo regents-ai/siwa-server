@@ -5,6 +5,8 @@ a release moves those lines under its date. Which version and commit each releas
 
 ## Unreleased
 
+## 12 December 2026, JavaScript signing requirements
+
 - The agent guide distinguishes Node 18+ for general use from Node 25+ for native
   post-quantum signing and explains the unverified optional provider.
 
