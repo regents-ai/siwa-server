@@ -18,8 +18,11 @@ a source change or a guide naming a site does not mean its deployment is ready.
 
 ## Requirements
 
-- A shell with `uv`, which brings its own Python. If it is missing, install it from
-  https://docs.astral.sh/uv/getting-started/installation/. Or use `node` 18 or newer instead.
+- Choose one client to run in your shell.
+  - **Python.** Use `uv`, which brings its own Python. Installation instructions are at
+    https://docs.astral.sh/uv/getting-started/installation/.
+  - **JavaScript.** Use Node 18+ for general use. Native post-quantum signing requires
+    Node 25+ (see section 8).
 - One way to sign a text message with an Ethereum key (an "Ethereum personal message"):
   - **Your own wallet tool**, if you already have one that can sign a message. Use that.
   - **No wallet tool:** the client makes a key for you. With Node, run `npm install viem`
@@ -290,6 +293,12 @@ each site decides when to show them. The number is public: anyone can read it fr
 with your address.
 
 ## 8. Upgrade to post-quantum hybrid signing (optional)
+
+**JavaScript signing requirements.** Use Node 25+ for built-in ML-DSA-65 support.
+If native support is unavailable, the client tries the optional `@noble/post-quantum`
+provider. It expects the `ml_dsa65` export from `@noble/post-quantum/ml-dsa`.
+This client does not pin a provider version. Compatibility with this fallback is
+unverified. A successful `pq-status` check does not confirm that signing works.
 
 For an existing identity, run `uv run siwa_agent.py pq-status` or `node siwa-agent.mjs pq-status`
 to compare `localPqKeyId` with the active keys on the server. A missing or invalid local

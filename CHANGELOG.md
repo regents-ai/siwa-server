@@ -5,6 +5,9 @@ a release moves those lines under its date. Which version and commit each releas
 
 ## Unreleased
 
+- The agent guide distinguishes Node 18+ for general use from Node 25+ for native
+  post-quantum signing and explains the unverified optional provider.
+
 ## 12 December 2026, agent and site guides
 
 - The guides explain how to restore an enrolled agent key, when to rotate it, and which
