@@ -101,7 +101,8 @@ code {
 }
 
 .flag {
-  white-space: nowrap;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 dl {
@@ -117,7 +118,7 @@ dl div {
 
 @media (min-width: 40rem) {
   dl div {
-    grid-template-columns: 8rem 1fr;
+    grid-template-columns: 8rem minmax(0, 1fr);
     gap: 1.5rem;
   }
 }
@@ -128,6 +129,8 @@ dt {
 
 dd {
   margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 a {

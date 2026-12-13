@@ -27,13 +27,16 @@ defmodule SiwaServer.Readiness do
   @rpc_timeout_ms 2_000
   @rpc_stream_timeout_ms 5_000
 
-  def start_link(opts), do: GenServer.start_link(__MODULE__, opts, name: __MODULE__)
+  def start_link(opts) do
+    name = Keyword.get(opts, :name, __MODULE__)
+    GenServer.start_link(__MODULE__, opts, name: name)
+  end
 
   @doc "The kept answer, or a new one when it is stale."
   # Every probe in the check carries its own timeout, so the wait is bounded
   # by them.
-  def answer do
-    case GenServer.call(__MODULE__, :answer, :infinity) do
+  def answer(server \\ __MODULE__) do
+    case GenServer.call(server, :answer, :infinity) do
       {:ok, readiness} -> readiness
       {:exit, reason} -> exit(reason)
     end
@@ -107,30 +110,51 @@ defmodule SiwaServer.Readiness do
   end
 
   @impl true
-  def init(_opts), do: {:ok, nil}
+  def init(opts) do
+    check_fun = Keyword.get(opts, :check_fun, &__MODULE__.check/0)
+    {:ok, %{kept: nil, in_flight: nil, check_fun: check_fun}}
+  end
 
   @impl true
-  def handle_call(:answer, _from, kept) do
+  def handle_call(:answer, from, state) do
     now = System.monotonic_time(:millisecond)
 
-    if fresh?(kept, now) do
-      {_checked_at, readiness} = kept
-      {:reply, {:ok, readiness}, kept}
-    else
-      SiwaServer.TaskSupervisor
-      |> Task.Supervisor.async_nolink(__MODULE__, :check, [])
-      |> Task.yield(:infinity)
-      |> case do
-        {:ok, readiness} ->
-          log_failures(readiness.failures)
-          log_degraded(readiness.degraded_failures)
-          {:reply, {:ok, readiness}, {System.monotonic_time(:millisecond), readiness}}
+    cond do
+      fresh?(state.kept, now) ->
+        {_checked_at, readiness} = state.kept
+        {:reply, {:ok, readiness}, state}
 
-        {:exit, reason} ->
-          {:reply, {:exit, reason}, kept}
-      end
+      is_tuple(state.in_flight) ->
+        {ref, pid, waiters} = state.in_flight
+        {:noreply, %{state | in_flight: {ref, pid, [from | waiters]}}}
+
+      true ->
+        task = Task.Supervisor.async_nolink(SiwaServer.TaskSupervisor, state.check_fun)
+        {:noreply, %{state | in_flight: {task.ref, task.pid, [from]}}}
     end
   end
+
+  @impl true
+  def handle_info({ref, readiness}, %{in_flight: {ref, _pid, waiters}} = state) do
+    Process.demonitor(ref, [:flush])
+    log_failures(readiness.failures)
+    log_degraded(readiness.degraded_failures)
+    Enum.each(waiters, &GenServer.reply(&1, {:ok, readiness}))
+    kept = {System.monotonic_time(:millisecond), readiness}
+    {:noreply, %{state | kept: kept, in_flight: nil}}
+  end
+
+  @impl true
+  def handle_info(
+        {:DOWN, ref, :process, _pid, reason},
+        %{in_flight: {ref, _pid2, waiters}} = state
+      ) do
+    Enum.each(waiters, &GenServer.reply(&1, {:exit, reason}))
+    {:noreply, %{state | in_flight: nil}}
+  end
+
+  @impl true
+  def handle_info(_other, state), do: {:noreply, state}
 
   defp fresh?({checked_at, %{ready: true, degraded: false}}, now), do: now - checked_at < @keep_ms
   defp fresh?({checked_at, %{ready: true}}, now), do: now - checked_at < @keep_ms
@@ -159,12 +183,17 @@ defmodule SiwaServer.Readiness do
       {:ok, _result} -> :ok
       {:error, error} -> {:error, error}
     end
+  rescue
+    error in [DBConnection.ConnectionError, Postgrex.Error] -> {:error, error}
   end
 
   defp format_database_check(:ok), do: :ok
 
-  defp format_database_check({:error, error}),
+  defp format_database_check({:error, error}) when is_exception(error),
     do: {:error, "database query failed (#{inspect(error.__struct__)})"}
+
+  defp format_database_check({:error, reason}),
+    do: {:error, "database query failed (#{inspect(reason)})"}
 
   defp endpoint_secret_check do
     secret = Application.get_env(:siwa_server, SiwaServerWeb.Endpoint, [])[:secret_key_base]

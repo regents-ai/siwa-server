@@ -253,7 +253,7 @@ defmodule SiwaServer.PostQuantum.Lifecycle do
              req.message,
              req.ecc_signature
            ),
-         {:ok, revoked_at} <- commit_revoke(challenge, req.subject, target.id) do
+         {:ok, revoked_at} <- commit_revoke(challenge, req.subject, target.id, authorizer.id) do
       {:ok,
        %{
          "code" => "pq_credential_revoked",
@@ -330,7 +330,8 @@ defmodule SiwaServer.PostQuantum.Lifecycle do
          :ok <- ensure_monotonic_upgrade(current_policy, req.target_policy),
          :ok <- verify_pq_sig(@policy_prefix, req.message, req.pq_signature, cred.public_key),
          :ok <- verify_required_ecc(challenge, current_policy, req.message, req.ecc_signature),
-         {:ok, updated_count} <- commit_policy_upgrade(challenge, req.subject, req.target_policy) do
+         {:ok, updated_count} <-
+           commit_policy_upgrade(challenge, req.subject, cred.id, req.target_policy) do
       {:ok,
        %{
          "code" => "pq_policy_updated",
@@ -407,13 +408,14 @@ defmodule SiwaServer.PostQuantum.Lifecycle do
     end
   end
 
-  defp commit_revoke(challenge, subject, target_id) do
+  defp commit_revoke(challenge, subject, target_id, authorizer_id) do
     now = DateTime.utc_now() |> DateTime.truncate(:second)
 
     Repo.transact(fn ->
       _locked_policy = lock_subject_policy(subject, Credentials.active_for_subject(subject))
 
-      # Lock all active credentials for this subject to guarantee another active key survives.
+      # Lock all active credentials for this subject to guarantee both that the
+      # authorizing key is still active and that another active key survives.
       active_ids =
         Repo.all(
           from(c in Credential,
@@ -423,13 +425,13 @@ defmodule SiwaServer.PostQuantum.Lifecycle do
           )
         )
 
-      apply_revoke(active_ids, challenge, target_id, now)
+      apply_revoke(active_ids, challenge, target_id, authorizer_id, now)
     end)
   end
 
-  defp apply_revoke(active_ids, challenge, target_id, now) do
+  defp apply_revoke(active_ids, challenge, target_id, authorizer_id, now) do
     cond do
-      target_id not in active_ids ->
+      authorizer_id not in active_ids or target_id not in active_ids ->
         {:error, {404, "pq_credential_not_found", "active PQ credential not found"}}
 
       length(active_ids) < 2 ->
@@ -452,13 +454,23 @@ defmodule SiwaServer.PostQuantum.Lifecycle do
     end
   end
 
-  defp commit_policy_upgrade(challenge, subject, target_policy) do
+  defp commit_policy_upgrade(challenge, subject, authorizing_id, target_policy) do
     now = DateTime.utc_now() |> DateTime.truncate(:second)
 
     Repo.transact(fn ->
       locked_policy = lock_subject_policy(subject, Credentials.active_for_subject(subject))
 
-      with :ok <- ensure_monotonic_upgrade(locked_policy.high_water_policy, target_policy),
+      active_ids =
+        Repo.all(
+          from(c in Credential,
+            where: c.subject == ^subject and is_nil(c.revoked_at),
+            select: c.id,
+            lock: "FOR UPDATE"
+          )
+        )
+
+      with :ok <- ensure_authorizer_active(active_ids, authorizing_id),
+           :ok <- ensure_monotonic_upgrade(locked_policy.high_water_policy, target_policy),
            :ok <- consume_siwa_challenge(challenge) do
         Repo.update_all(
           from(p in SubjectPolicy, where: p.subject == ^subject),
@@ -474,6 +486,12 @@ defmodule SiwaServer.PostQuantum.Lifecycle do
         {:ok, count}
       end
     end)
+  end
+
+  defp ensure_authorizer_active(active_ids, authorizing_id) do
+    if authorizing_id in active_ids,
+      do: :ok,
+      else: {:error, {404, "pq_credential_not_found", "active PQ credential not found"}}
   end
 
   defp lock_subject_policy(subject, active) do

@@ -91,6 +91,8 @@ defmodule SiwaServer.HostedRequests do
       {:ok, %{rows: [[encrypted]]}} -> with {:ok, _signer} <- open(encrypted), do: :ok
       {:error, error} -> {:error, error}
     end
+  rescue
+    error in @database_faults -> {:error, error}
   end
 
   defp signer(identity) do

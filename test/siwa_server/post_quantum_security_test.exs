@@ -356,4 +356,130 @@ defmodule SiwaServer.PostQuantumSecurityTest do
 
     assert verified["effectivePolicy"] == "pq_only"
   end
+
+  test "rejects revoke and policy upgrade if authorizing PQ key is revoked concurrently under lock" do
+    assert Credentials.runtime_supported?()
+    {eth_priv, eth_addr, _signer} = generate_wallet()
+    {pub1, priv1} = :crypto.generate_key(:mldsa65, [])
+    {pub2, priv2} = :crypto.generate_key(:mldsa65, [])
+    {pub3, priv3} = :crypto.generate_key(:mldsa65, [])
+
+    k1 = enroll_initial(eth_priv, eth_addr, pub1, priv1)["pqKeyId"]
+    subject = Credentials.subject_for(8453, eth_addr)
+
+    # Rotate in K2 and K3 while keeping previous keys so 3 keys are active.
+    k2 = rotate_keep(eth_priv, eth_addr, k1, priv1, pub2, priv2)
+    k3 = rotate_keep(eth_priv, eth_addr, k2, priv2, pub3, priv3)
+
+    # Pre-issue a revoke challenge for K3 authorized by K2, and a policy upgrade challenge signed by K2.
+    {:ok, %{"data" => rev_k3_ch}} =
+      Lifecycle.issue_revoke_challenge(%{
+        "wallet_address" => eth_addr,
+        "chain_id" => 8453,
+        "revoke_pq_key_id" => k3,
+        "authorizing_pq_key_id" => k2
+      })
+
+    {:ok, %{"data" => pol_ch}} =
+      Lifecycle.issue_policy_challenge(%{
+        "wallet_address" => eth_addr,
+        "chain_id" => 8453,
+        "pq_key_id" => k2,
+        "target_policy" => "pq_only"
+      })
+
+    # Revoke K2 first (authorized by K1).
+    {:ok, %{"data" => rev_k2_ch}} =
+      Lifecycle.issue_revoke_challenge(%{
+        "wallet_address" => eth_addr,
+        "chain_id" => 8453,
+        "revoke_pq_key_id" => k2,
+        "authorizing_pq_key_id" => k1
+      })
+
+    rev_k2_pq =
+      :crypto.sign(:mldsa65, :none, rev_k2_ch["pqSigningPrefix"] <> rev_k2_ch["message"], priv1)
+
+    assert {:ok, %{"code" => "pq_credential_revoked"}} =
+             Lifecycle.revoke(%{
+               "wallet_address" => eth_addr,
+               "chain_id" => 8453,
+               "revoke_pq_key_id" => k2,
+               "authorizing_pq_key_id" => k1,
+               "nonce" => rev_k2_ch["nonce"],
+               "message" => rev_k2_ch["message"],
+               "pq_signature" => Base.encode64(rev_k2_pq),
+               "ecc_signature" => sign_eip191(eth_priv, rev_k2_ch["message"])
+             })
+
+    # Now K2 is revoked: attempting to revoke K3 or upgrade policy using K2 MUST be refused with 404.
+    rev_k3_pq =
+      :crypto.sign(:mldsa65, :none, rev_k3_ch["pqSigningPrefix"] <> rev_k3_ch["message"], priv2)
+
+    assert {:error, {404, "pq_credential_not_found", _}} =
+             Lifecycle.revoke(%{
+               "wallet_address" => eth_addr,
+               "chain_id" => 8453,
+               "revoke_pq_key_id" => k3,
+               "authorizing_pq_key_id" => k2,
+               "nonce" => rev_k3_ch["nonce"],
+               "message" => rev_k3_ch["message"],
+               "pq_signature" => Base.encode64(rev_k3_pq),
+               "ecc_signature" => sign_eip191(eth_priv, rev_k3_ch["message"])
+             })
+
+    pol_pq = :crypto.sign(:mldsa65, :none, pol_ch["pqSigningPrefix"] <> pol_ch["message"], priv2)
+
+    assert {:error, {404, "pq_credential_not_found", _}} =
+             Lifecycle.upgrade_policy(%{
+               "wallet_address" => eth_addr,
+               "chain_id" => 8453,
+               "pq_key_id" => k2,
+               "target_policy" => "pq_only",
+               "nonce" => pol_ch["nonce"],
+               "message" => pol_ch["message"],
+               "pq_signature" => Base.encode64(pol_pq),
+               "ecc_signature" => sign_eip191(eth_priv, pol_ch["message"])
+             })
+
+    # K3 remains active and policy remains hybrid_both.
+    active_ids = Credentials.active_for_subject(subject) |> Enum.map(& &1.pq_key_id)
+    assert k1 in active_ids
+    assert k3 in active_ids
+    refute k2 in active_ids
+    assert Credentials.subject_high_water_policy(subject) == "hybrid_both"
+  end
+
+  defp rotate_keep(eth_priv, eth_addr, cur_id, cur_priv, new_pub, new_priv) do
+    {:ok, %{"data" => ch}} =
+      Lifecycle.issue_rotate_challenge(%{
+        "wallet_address" => eth_addr,
+        "chain_id" => 8453,
+        "current_pq_key_id" => cur_id,
+        "algorithm" => "mldsa65",
+        "new_public_key" => Base.encode64(new_pub),
+        "revoke_previous" => false
+      })
+
+    cur_sig =
+      :crypto.sign(:mldsa65, :none, ch["currentPqSigningPrefix"] <> ch["message"], cur_priv)
+
+    new_sig = :crypto.sign(:mldsa65, :none, ch["newPqSigningPrefix"] <> ch["message"], new_priv)
+
+    {:ok, %{"data" => data}} =
+      Lifecycle.rotate(%{
+        "wallet_address" => eth_addr,
+        "chain_id" => 8453,
+        "current_pq_key_id" => cur_id,
+        "new_pq_key_id" => ch["newPqKeyId"],
+        "revoke_previous" => false,
+        "nonce" => ch["nonce"],
+        "message" => ch["message"],
+        "current_pq_signature" => Base.encode64(cur_sig),
+        "new_pq_signature" => Base.encode64(new_sig),
+        "ecc_signature" => sign_eip191(eth_priv, ch["message"])
+      })
+
+    data["newPqKeyId"]
+  end
 end
