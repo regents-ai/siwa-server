@@ -78,34 +78,36 @@ required_env = fn name ->
 end
 
 prod? = config_env() == :prod
+migrating? = System.get_env("SIWA_RELEASE_COMMAND") == "migrate"
+prod_runtime? = prod? and not migrating?
 port = String.to_integer(System.get_env("PORT", "4000"))
 
 receipt_secret =
-  if prod?,
+  if prod_runtime?,
     do: required_env.("SIWA_RECEIPT_SECRET"),
     else: env_value.("SIWA_RECEIPT_SECRET", Keyword.fetch!(current_siwa, :receipt_secret))
 
 keystore_password =
-  if prod?,
+  if prod_runtime?,
     do: required_env.("KEYSTORE_PASSWORD"),
     else: env_value.("KEYSTORE_PASSWORD", Keyword.fetch!(current_siwa, :keystore_password))
 
 activity_readers =
   case env_value.("SIWA_ACTIVITY_READERS", nil) do
-    nil when prod? -> required_env.("SIWA_ACTIVITY_READERS")
+    nil when prod_runtime? -> required_env.("SIWA_ACTIVITY_READERS")
     nil -> Keyword.fetch!(current_siwa, :activity_readers)
     value -> SiwaServer.Config.activity_readers!(value)
   end
 
-if prod?, do: required_env.("BASE_RPC_URL")
-if prod?, do: required_env.("ETHEREUM_RPC_URL")
-if prod?, do: required_env.("WORLD_RPC_URL")
+if prod_runtime?, do: required_env.("BASE_RPC_URL")
+if prod_runtime?, do: required_env.("ETHEREUM_RPC_URL")
+if prod_runtime?, do: required_env.("WORLD_RPC_URL")
 
 config :siwa_server, SiwaServerWeb.Endpoint, http: [port: port]
 
 wallet_origins =
   SiwaServer.Config.wallet_origins!(System.get_env("SIWA_WALLET_ORIGINS"),
-    local: config_env() != :prod
+    local: not prod_runtime?
   )
 
 hosted_signers =
@@ -195,26 +197,28 @@ if prod? do
 
   config :siwa_server, SiwaServer.Repo, database_config
 
-  # The secret key base is used to sign/encrypt cookies and other secrets.
-  # A default value is used in config/dev.exs but you
-  # want to use a different value for prod and you most likely don't want
-  # to check this value into version control, so we use an environment
-  # variable instead.
-  secret_key_base =
-    required_env.("SECRET_KEY_BASE")
+  if prod_runtime? do
+    # The secret key base is used to sign/encrypt cookies and other secrets.
+    # A default value is used in config/dev.exs but you
+    # want to use a different value for prod and you most likely don't want
+    # to check this value into version control, so we use an environment
+    # variable instead.
+    secret_key_base =
+      required_env.("SECRET_KEY_BASE")
 
-  host = required_env.("PHX_HOST")
+    host = required_env.("PHX_HOST")
 
-  config :siwa_server, :dns_cluster_query, System.get_env("DNS_CLUSTER_QUERY")
+    config :siwa_server, :dns_cluster_query, System.get_env("DNS_CLUSTER_QUERY")
 
-  config :siwa_server, SiwaServerWeb.Endpoint,
-    url: [host: host, port: 443, scheme: "https"],
-    http: [
-      # Enable IPv6 and bind on all interfaces.
-      # Set it to  {0, 0, 0, 0, 0, 0, 0, 1} for local network only access.
-      # See the documentation on https://hexdocs.pm/bandit/Bandit.html#t:options/0
-      # for details about using IPv6 vs IPv4 and loopback vs public addresses.
-      ip: {0, 0, 0, 0, 0, 0, 0, 0}
-    ],
-    secret_key_base: secret_key_base
+    config :siwa_server, SiwaServerWeb.Endpoint,
+      url: [host: host, port: 443, scheme: "https"],
+      http: [
+        # Enable IPv6 and bind on all interfaces.
+        # Set it to  {0, 0, 0, 0, 0, 0, 0, 1} for local network only access.
+        # See the documentation on https://hexdocs.pm/bandit/Bandit.html#t:options/0
+        # for details about using IPv6 vs IPv4 and loopback vs public addresses.
+        ip: {0, 0, 0, 0, 0, 0, 0, 0}
+      ],
+      secret_key_base: secret_key_base
+  end
 end

@@ -112,13 +112,26 @@ sleep 3
 
 echo "==> Deploying ${commit:0:7} (elixir-utils ${elixir_utils:0:7}) to $app; live is ${revisions}"
 echo "==> Release folder: $release"
+image_label="main-${commit:0:12}"
 fly deploy "$release/context" \
   --config "$release/context/fly.toml" \
   --app "$app" \
-  --remote-only \
-  --ha=false \
+  --build-only --push --remote-only \
+  --image-label "$image_label" \
   --label revision="$commit" \
   --label elixir-utils="$elixir_utils" 2>&1 | tee "$release/fly-deploy.txt"
+
+echo "==> Running migrations on isolated siwa-server-migrator"
+fly machine run "registry.fly.io/$app:$image_label" \
+  /bin/sh -lc 'SIWA_RELEASE_COMMAND=migrate /app/bin/siwa_server eval SiwaServer.Release.migrate' \
+  --app siwa-server-migrator --region iad --vm-cpu-kind shared --vm-cpus 1 --vm-memory 512 \
+  --env ECTO_IPV6=true --restart no --rm 2>&1 | tee -a "$release/fly-deploy.txt"
+
+fly deploy \
+  --config "$release/context/fly.toml" \
+  --app "$app" \
+  --image "registry.fly.io/$app:$image_label" \
+  --ha=false 2>&1 | tee -a "$release/fly-deploy.txt"
 
 failed=0
 check() {

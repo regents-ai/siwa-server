@@ -6,8 +6,8 @@ kill_timeout = "60s"
 [build]
   dockerfile = "Dockerfile"
 
-[deploy]
-  release_command = "/bin/sh -lc 'SIWA_RELEASE_COMMAND=migrate /app/bin/siwa_server eval SiwaServer.Release.migrate'"
+# Migrations run ephemerally on the isolated zero-machine `siwa-server-migrator` app
+# via `scripts/deploy.sh` so runtime `siwa-server` holds zero schema_admin DB secrets.
 
 [env]
   ECTO_IPV6 = "true"
