@@ -1252,7 +1252,9 @@ async function loadNobleMldsa65() {
   } catch {
     // Fall through to helpful error below.
   }
-  throw new SiwaError("ML-DSA-65 requires Node 25+ (built-in) or `npm install @noble/post-quantum`");
+  throw new SiwaError(
+    "ML-DSA-65 requires Node 25+ (built-in); the optional `@noble/post-quantum` (`@noble/post-quantum/ml-dsa`) fallback is unpinned and unverified",
+  );
 }
 
 async function mldsa65PublicKeyFromSeed(seed) {
@@ -1841,9 +1843,11 @@ Optional, once:
                                    accept the person who vouched for you with World ID
 
 Post-quantum keys:
+  (Node 25+ for native ML-DSA-65; optional @noble/post-quantum fallback is unverified)
   pq-enroll [--force]              enroll your first ML-DSA-65 key for SIWA v3
                                    --force cannot replace an enrolled key
   pq-status                        show your server-side SIWA v3 post-quantum status and policy
+                                   does not verify local ML-DSA-65 signing
   pq-rotate [--keep-previous]      change keys using your enrolled pq_key.json
                                    revokes the previous key by default
   pq-revoke --pq-key-id ID         revoke a non-last active ML-DSA-65 key

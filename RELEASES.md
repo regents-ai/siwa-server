@@ -7,6 +7,7 @@ the version before it. Times are UTC.
 
 | Fly version | Commit | Released | Notes |
 | --- | --- | --- | --- |
+| v142 | 699118a | 2026-12-13 10:07Z | Doubled Postgres pool headroom (`pool_size: 10`, `queue_target: 100`, `queue_interval: 2_000`) and added a single 200 ms retry on transient `%DBConnection.ConnectionError{}` blips in `/readyz` (`database_check/0` and `hosted_keys_check/0`). No migration. Both `iad` machines (`28655996be2728`, `8111752f997408`) running `deployment-01M9QDX4DY5TCGESETPN0YES7Y` (`1/1` passing), `/readyz` `200 {"ready":true,"degraded":false}`, and all nine public files match git SHA-256. Rollback v141 (`f1bbfc1`). |
 | v141 | f1bbfc1 | 2026-12-12 06:47Z | Clarified the Node requirement for native post-quantum signing. Both machines passed health checks. All nine public files matched. No client or server behavior changed. Rollback v140. |
 | v140 | 9fbd28e | 2026-12-12 06:28Z | Updated the public agent, key recovery and website guides. Both machines passed health checks and all nine public files matched. The client downloads are unchanged from v139. |
 | v139 | 604d4a6 | 2026-12-11 22:56Z | Python and JavaScript clients now distinguish first enrollment from recovery. Updated HPAX and WebSock patch versions. Both machines passed health checks and all nine public files matched. |

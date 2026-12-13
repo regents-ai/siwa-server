@@ -13,6 +13,18 @@ defmodule SiwaServer.AgentClientsTest do
       assert help =~ ~r/pq-rotate .*--keep-previous.*enrolled pq_key\.json/
       assert help =~ "revokes the previous key by default"
     end
+
+    assert {js_help, 0} = run_client({"node", "siwa-agent.mjs"}, home, ["--help"])
+    assert js_help =~ "Node 25+ for native ML-DSA-65"
+    assert js_help =~ "optional @noble/post-quantum fallback is unverified"
+    assert js_help =~ "does not verify local ML-DSA-65 signing"
+
+    js_source = File.read!(Path.expand("../../priv/static/agent/siwa-agent.mjs", __DIR__))
+
+    assert js_source =~
+             "ML-DSA-65 requires Node 25+ (built-in); the optional `@noble/post-quantum` (`@noble/post-quantum/ml-dsa`) fallback is unpinned and unverified"
+
+    refute js_source =~ "npm install @noble/post-quantum"
   end
 
   test "missing and incomplete files give distinct recovery advice", %{tmp_dir: home} do

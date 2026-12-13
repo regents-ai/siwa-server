@@ -5,6 +5,12 @@ a release moves those lines under its date. Which version and commit each releas
 
 ## Unreleased
 
+- `siwa-agent.mjs` now notes in `--help` and its missing-provider error that native ML-DSA-65 signing requires Node 25+ and that the optional `@noble/post-quantum` fallback is unpinned and unverified (matching `skill.md`).
+
+## 13 December 2026, database pool headroom and readiness retry
+
+- Doubled the server Postgres connection pool size (5 → 10 per machine with CoDel queue headroom) and added a single 200 ms retry for transient `DBConnection` blips on `/readyz`.
+
 ## 12 December 2026, JavaScript signing requirements
 
 - The agent guide distinguishes Node 18+ for general use from Node 25+ for native
