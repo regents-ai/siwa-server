@@ -21,6 +21,9 @@ defmodule SiwaServer.DatabaseConfigTest do
   test "keeps Fly Managed Postgres pooled/direct rules and verify_peer TLS" do
     pooled = "postgres://app:secret@pgbouncer.abc123.flympg.net/siwa"
     runtime_opts = DatabaseConfig.runtime_config!(pooled, [])
+    assert Keyword.get(runtime_opts, :pool_size) == 10
+    assert Keyword.get(runtime_opts, :queue_target) == 100
+    assert Keyword.get(runtime_opts, :queue_interval) == 2_000
     assert Keyword.get(runtime_opts, :prepare) == :unnamed
     assert Keyword.get(runtime_opts, :port) == 5432
     assert :inet6 in Keyword.get(runtime_opts, :socket_options)

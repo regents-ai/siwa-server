@@ -22,6 +22,8 @@ defmodule SiwaServer.Readiness do
 
   @keep_ms 30_000
   @keep_failure_ms 2_000
+  @db_timeout_ms 2_000
+  @db_retry_delay_ms 200
   @rpc_timeout_ms 2_000
   @rpc_stream_timeout_ms 5_000
 
@@ -135,12 +137,34 @@ defmodule SiwaServer.Readiness do
   defp fresh?({checked_at, %{ready: false}}, now), do: now - checked_at < @keep_failure_ms
   defp fresh?(_kept, _now), do: false
 
+  # Retry once on transient DBConnection queue/socket blips (e.g. a brief
+  # PgBouncer/checkpoint wobble during a verification burst) so a single hiccup
+  # does not flip /readyz to 503.
   defp database_check do
-    case Repo.query("select 1", [], timeout: 1_000) do
-      {:ok, _result} -> :ok
-      {:error, error} -> {:error, "database query failed (#{inspect(error.__struct__)})"}
+    case database_ping_once() do
+      :ok ->
+        :ok
+
+      {:error, %DBConnection.ConnectionError{}} ->
+        Process.sleep(@db_retry_delay_ms)
+        format_database_check(database_ping_once())
+
+      {:error, error} ->
+        format_database_check({:error, error})
     end
   end
+
+  defp database_ping_once do
+    case Repo.query("select 1", [], timeout: @db_timeout_ms) do
+      {:ok, _result} -> :ok
+      {:error, error} -> {:error, error}
+    end
+  end
+
+  defp format_database_check(:ok), do: :ok
+
+  defp format_database_check({:error, error}),
+    do: {:error, "database query failed (#{inspect(error.__struct__)})"}
 
   defp endpoint_secret_check do
     secret = Application.get_env(:siwa_server, SiwaServerWeb.Endpoint, [])[:secret_key_base]
@@ -164,20 +188,29 @@ defmodule SiwaServer.Readiness do
   end
 
   defp hosted_keys_check do
-    case HostedRequests.keys_readable(timeout: 1_000) do
+    case HostedRequests.keys_readable(timeout: @db_timeout_ms) do
       :ok ->
         :ok
 
-      {:error, :hosted_key_unreadable} ->
-        {:error, "KEYSTORE_PASSWORD does not open the stored hosted keys"}
-
       {:error, %DBConnection.ConnectionError{}} ->
-        {:error, "database connection failed"}
+        Process.sleep(@db_retry_delay_ms)
+        format_hosted_keys_check(HostedRequests.keys_readable(timeout: @db_timeout_ms))
 
-      {:error, %Postgrex.Error{}} ->
-        {:error, "database query failed"}
+      other ->
+        format_hosted_keys_check(other)
     end
   end
+
+  defp format_hosted_keys_check(:ok), do: :ok
+
+  defp format_hosted_keys_check({:error, :hosted_key_unreadable}),
+    do: {:error, "KEYSTORE_PASSWORD does not open the stored hosted keys"}
+
+  defp format_hosted_keys_check({:error, %DBConnection.ConnectionError{}}),
+    do: {:error, "database connection failed"}
+
+  defp format_hosted_keys_check({:error, %Postgrex.Error{}}),
+    do: {:error, "database query failed"}
 
   defp rpc_url_check(env_name, nil), do: {:error, "#{env_name} is not configured"}
 

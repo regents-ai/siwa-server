@@ -16,13 +16,17 @@ defmodule SiwaServer.DatabaseConfig do
     |> release_options(socket_options)
   end
 
-  # The template's serving shape: five connections, each replaced at a random point
-  # in its tenth minute so the pool never reconnects at once, named in
-  # pg_stat_activity, with connection details kept out of errors. Release commands
-  # connect with none of these.
+  # Serving shape: ten connections per machine (20 total across two machines,
+  # well inside MPG's PgBouncer pool), each replaced at a random point in its
+  # tenth minute so the pool never reconnects at once, with CoDel queue headroom
+  # for concurrent verification bursts, named in pg_stat_activity, and with
+  # connection details kept out of errors. Release commands connect with none of
+  # these.
   defp serving(options) do
     Keyword.merge(options,
-      pool_size: 5,
+      pool_size: 10,
+      queue_target: 100,
+      queue_interval: 2_000,
       max_lifetime: 540_000..600_000,
       show_sensitive_data_on_connection_error: false,
       parameters: [application_name: "siwa-server-web"]
