@@ -222,7 +222,7 @@ note "  • Checkout Sessions:       Write"
 note "  • Customer Portal:         Write"
 note "  • Subscriptions:           Read"
 note "  • Invoices:                Write  (needed to hold draft invoices via auto_advance=false)"
-note "  • Products & Prices:       Write  (for initial Price v1 setup; Read suffices afterwards)"
+note "  • Products & Prices:       Write  (for initial Price v2 setup; Read suffices afterwards)"
 note "  • Billing Meters & Events: Write"
 step "Copy the newly created live key (starts with rk_live_ or sk_live_)."
 note ""
@@ -239,10 +239,10 @@ while true; do
   fi
 done
 
-# ── Stage 2: Provision live meter & Price v1 ──────────────────────────────
-stage "Provision live Stripe meter & Price v1"
+# ── Stage 2: Provision live meter & Price v2 ──────────────────────────────
+stage "Provision live Stripe meter & Price v2"
 say "Running 'mix siwa_server.stripe_setup' against your live Stripe account."
-say "This task is idempotent: it finds or creates the 'siwa_active_agents' meter and Price v1 (\$99/mo + \$0.099/agent)."
+say "This task is idempotent: it finds or creates the 'siwa_active_agents' meter and Price v2 (first 500 active agents/mo free, \$0.049/agent above)."
 note ""
 
 if command -v mise >/dev/null 2>&1; then
@@ -347,7 +347,7 @@ path, price_id, accepted = sys.argv[1], sys.argv[2], sys.argv[3].strip()
 text = open(path, "r", encoding="utf-8").read()
 text = re.sub(
     r'  # Price v1 in the Stripe account STRIPE_SECRET_KEY opens[^\n]*\n  # one is in Stripe\'s test mode[^\n]*\n',
-    '  # Live Stripe Price v1 ($99/mo + $0.099/agent, provisioned via mix siwa_server.stripe_setup).\n',
+    '  # Live Stripe Price v2 (first 500 active agents/mo free, $0.049/agent above, provisioned via mix siwa_server.stripe_setup).\n',
     text,
 )
 text, n = re.subn(
@@ -380,7 +380,7 @@ PY
 
     if confirm "Commit fly.toml, push to origin/main, and deploy '$APP_NAME' via ./scripts/deploy.sh?"; then
       git add fly.toml
-      git commit -m "Switch Stripe billing to live Price v1"
+      git commit -m "Switch Stripe billing to live Price v2"
       git push origin main
       DEPLOY_SHA=$(git rev-parse HEAD)
       DEPLOY_WT=$(mktemp -d /tmp/siwa-server-deploy-XXXXXX)

@@ -75,7 +75,7 @@ defmodule SiwaServer.MixProject do
       # The address rule for fetching from an address a customer names, and Mint to
       # connect to the address that rule checked (`SiwaServer.Customers.SiteFile`).
       {:regent_http, git: @elixir_utils, ref: @elixir_utils_ref, sparse: "http"},
-      {:mint, "~> 1.11"},
+      {:mint, "~> 1.12"},
       {:credo, "~> 1.7", only: :dev, runtime: false},
       {:sobelow, "~> 0.16", only: :dev, runtime: false},
       {:usage_rules, "~> 1.2.8", only: :dev, runtime: false}

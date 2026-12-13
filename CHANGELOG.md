@@ -5,6 +5,7 @@ a release moves those lines under its date. Which version and commit each releas
 
 ## Unreleased
 
+- Updated `mint` to `1.12.0` (`mix.exs` / `mix.lock`) to resolve all six Hex security advisories (`EEF-CVE-2026-144982`, `EEF-CVE-2026-140329`, `EEF-CVE-2026-134902`, `EEF-CVE-2026-144881`, `EEF-CVE-2026-143856`, `EEF-CVE-2026-142018`), and updated `scripts/stripe-live-cutover.sh` labels to match Price v2.
 - `siwa-agent.mjs` now notes in `--help` and its missing-provider error that native ML-DSA-65 signing requires Node 25+ and that the optional `@noble/post-quantum` fallback is unpinned and unverified (matching `skill.md`).
 
 ## 13 December 2026, database pool headroom and readiness retry
