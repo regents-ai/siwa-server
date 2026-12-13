@@ -96,4 +96,85 @@ defmodule SiwaServer.ReadinessTest do
              match?({:error, %Postgrex.Error{}}, result),
            "unexpected result from HostedRequests.keys_readable(timeout: 0): #{inspect(result)}"
   end
+
+  test "format_database_check/1 guards struct access and sanitizes non-struct errors without crashing" do
+    assert Readiness.format_database_check(:ok) == :ok
+
+    assert Readiness.format_database_check(
+             {:error,
+              %DBConnection.ConnectionError{
+                message: "postgres://user:supersecret@db.internal:5432/siwa"
+              }}
+           ) == {:error, "database query failed (DBConnection.ConnectionError)"}
+
+    assert Readiness.format_database_check(
+             {:error, %URI{host: "db.internal", userinfo: "user:supersecret"}}
+           ) == {:error, "database query failed (URI)"}
+
+    assert Readiness.format_database_check({:error, :timeout}) ==
+             {:error, "database query failed (timeout)"}
+
+    assert {:error, tuple_message} =
+             Readiness.format_database_check(
+               {:error, {:tcp_error, "postgres://user:supersecret@db.internal:5432/siwa"}}
+             )
+
+    assert tuple_message == "database query failed (tcp_error)"
+    refute String.contains?(tuple_message, "supersecret")
+
+    for unexpected <- [
+          {:error, "postgres://user:supersecret@db.internal:5432/siwa"},
+          {:error, %{password: "supersecret"}},
+          {:error, nil},
+          :unexpected
+        ] do
+      assert {:error, message} = Readiness.format_database_check(unexpected)
+      assert message == "database query failed"
+      refute String.contains?(message, "supersecret")
+    end
+  end
+
+  test "format_hosted_keys_check/1 handles unexpected keystore errors without crashing or leaking secrets" do
+    assert Readiness.format_hosted_keys_check(:ok) == :ok
+
+    assert Readiness.format_hosted_keys_check({:error, :hosted_key_unreadable}) ==
+             {:error, "KEYSTORE_PASSWORD does not open the stored hosted keys"}
+
+    assert Readiness.format_hosted_keys_check(
+             {:error, %DBConnection.ConnectionError{message: "supersecret"}}
+           ) == {:error, "database connection failed"}
+
+    assert Readiness.format_hosted_keys_check({:error, %Postgrex.Error{message: "supersecret"}}) ==
+             {:error, "database query failed"}
+
+    assert Readiness.format_hosted_keys_check({:error, :corrupt_keystore}) ==
+             {:error, "hosted keys check failed (corrupt_keystore)"}
+
+    assert {:error, tuple_message} =
+             Readiness.format_hosted_keys_check(
+               {:error, {:malformed_keystore, "0xdeadbeef_private_key_material"}}
+             )
+
+    assert tuple_message == "hosted keys check failed (malformed_keystore)"
+    refute String.contains?(tuple_message, "0xdeadbeef")
+
+    assert {:error, struct_message} =
+             Readiness.format_hosted_keys_check(
+               {:error, %Jason.DecodeError{data: "0xdeadbeef_private_key_material"}}
+             )
+
+    assert struct_message == "hosted keys check failed (Jason.DecodeError)"
+    refute String.contains?(struct_message, "0xdeadbeef")
+
+    for unexpected <- [
+          {:error, "0xdeadbeef_private_key_material"},
+          {:error, %{private_key: "0xdeadbeef_private_key_material"}},
+          {:error, nil},
+          :unexpected
+        ] do
+      assert {:error, message} = Readiness.format_hosted_keys_check(unexpected)
+      assert message == "hosted keys check failed"
+      refute String.contains?(message, "0xdeadbeef")
+    end
+  end
 end

@@ -173,8 +173,8 @@ defmodule SiwaServer.Readiness do
         Process.sleep(@db_retry_delay_ms)
         format_database_check(database_ping_once())
 
-      {:error, error} ->
-        format_database_check({:error, error})
+      other ->
+        format_database_check(other)
     end
   end
 
@@ -187,13 +187,18 @@ defmodule SiwaServer.Readiness do
     error in [DBConnection.ConnectionError, Postgrex.Error] -> {:error, error}
   end
 
-  defp format_database_check(:ok), do: :ok
+  @doc false
+  @spec format_database_check(term()) :: :ok | {:error, String.t()}
+  def format_database_check(:ok), do: :ok
 
-  defp format_database_check({:error, error}) when is_exception(error),
+  def format_database_check({:error, error}) when is_struct(error),
     do: {:error, "database query failed (#{inspect(error.__struct__)})"}
 
-  defp format_database_check({:error, reason}),
-    do: {:error, "database query failed (#{inspect(reason)})"}
+  def format_database_check({:error, reason}),
+    do: format_sanitized_error("database query failed", reason)
+
+  def format_database_check(_other),
+    do: {:error, "database query failed"}
 
   defp endpoint_secret_check do
     secret = Application.get_env(:siwa_server, SiwaServerWeb.Endpoint, [])[:secret_key_base]
@@ -230,16 +235,38 @@ defmodule SiwaServer.Readiness do
     end
   end
 
-  defp format_hosted_keys_check(:ok), do: :ok
+  @doc false
+  @spec format_hosted_keys_check(term()) :: :ok | {:error, String.t()}
+  def format_hosted_keys_check(:ok), do: :ok
 
-  defp format_hosted_keys_check({:error, :hosted_key_unreadable}),
+  def format_hosted_keys_check({:error, :hosted_key_unreadable}),
     do: {:error, "KEYSTORE_PASSWORD does not open the stored hosted keys"}
 
-  defp format_hosted_keys_check({:error, %DBConnection.ConnectionError{}}),
+  def format_hosted_keys_check({:error, %DBConnection.ConnectionError{}}),
     do: {:error, "database connection failed"}
 
-  defp format_hosted_keys_check({:error, %Postgrex.Error{}}),
+  def format_hosted_keys_check({:error, %Postgrex.Error{}}),
     do: {:error, "database query failed"}
+
+  def format_hosted_keys_check({:error, error}) when is_struct(error),
+    do: {:error, "hosted keys check failed (#{inspect(error.__struct__)})"}
+
+  def format_hosted_keys_check({:error, reason}),
+    do: format_sanitized_error("hosted keys check failed", reason)
+
+  def format_hosted_keys_check(_other),
+    do: {:error, "hosted keys check failed"}
+
+  defp format_sanitized_error(prefix, reason)
+       when is_atom(reason) and reason not in [nil, true, false],
+       do: {:error, "#{prefix} (#{Atom.to_string(reason)})"}
+
+  defp format_sanitized_error(prefix, {code, _detail})
+       when is_atom(code) and code not in [nil, true, false],
+       do: {:error, "#{prefix} (#{Atom.to_string(code)})"}
+
+  defp format_sanitized_error(prefix, _reason),
+    do: {:error, prefix}
 
   defp rpc_url_check(env_name, nil), do: {:error, "#{env_name} is not configured"}
 
