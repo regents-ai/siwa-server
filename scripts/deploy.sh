@@ -123,9 +123,9 @@ fly deploy "$release/context" \
 
 echo "==> Running migrations on isolated siwa-server-migrator"
 fly machine run "registry.fly.io/$app:$image_label" \
-  /bin/sh -lc 'SIWA_RELEASE_COMMAND=migrate /app/bin/siwa_server eval SiwaServer.Release.migrate' \
   --app siwa-server-migrator --region iad --vm-cpu-kind shared --vm-cpus 1 --vm-memory 512 \
-  --env ECTO_IPV6=true --restart no --rm 2>&1 | tee -a "$release/fly-deploy.txt"
+  --env ECTO_IPV6=true --env SIWA_RELEASE_COMMAND=migrate --restart no --rm \
+  -- /app/bin/siwa_server eval SiwaServer.Release.migrate 2>&1 | tee -a "$release/fly-deploy.txt"
 
 fly deploy \
   --config "$release/context/fly.toml" \
