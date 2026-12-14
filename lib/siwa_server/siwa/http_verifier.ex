@@ -675,17 +675,28 @@ defmodule SiwaServer.Siwa.HttpVerifier do
 
   defp verify_v3_with_bulkhead(envelope, base_opts) do
     case Siwa.HybridRequestAuth.verify_request(envelope, Keyword.put(base_opts, :chain_rpcs, %{})) do
-      {:error, :signature_invalid} ->
-        RpcBulkhead.with_slot(fn ->
-          Siwa.HybridRequestAuth.verify_request(
-            envelope,
-            Keyword.put(base_opts, :chain_rpcs, Ethereum.chain_rpcs())
-          )
-        end)
-
-      other ->
-        other
+      {:error, :signature_invalid} -> retry_v3_with_bulkhead(envelope, base_opts)
+      other -> other
     end
+  end
+
+  defp retry_v3_with_bulkhead(envelope, base_opts) do
+    if Keyword.get(base_opts, :agent_policy) == :hybrid_both and has_sig1?(envelope.headers) do
+      RpcBulkhead.with_slot(fn ->
+        Siwa.HybridRequestAuth.verify_request(
+          envelope,
+          Keyword.put(base_opts, :chain_rpcs, Ethereum.chain_rpcs())
+        )
+      end)
+    else
+      {:error, :signature_invalid}
+    end
+  end
+
+  defp has_sig1?(headers) when is_map(headers) do
+    sig_input = Map.get(headers, Siwa.Contract.signature_input_header(), "")
+    sig = Map.get(headers, Siwa.Contract.signature_header(), "")
+    String.contains?(sig_input, "sig1=") and String.contains?(sig, "sig1=")
   end
 
   defp ensure_enrolled_creds([]), do: {:error, :pq_signature_invalid}
@@ -1196,16 +1207,20 @@ defmodule SiwaServer.Siwa.HttpVerifier do
          counted,
          _site_id
        )
-       when method in ["GET", "HEAD"] do
-    compute_lease_expiry(verified, counted)
+       when is_binary(method) do
+    if read_method?(method), do: compute_lease_expiry(verified, counted), else: nil
   end
 
   defp lease_expires_at(%{lease: true, method: method}, verified, counted, site_id)
-       when method in ["GET", "HEAD"] and is_binary(site_id) do
-    if Config.card_keys() != [], do: compute_lease_expiry(verified, counted), else: nil
+       when is_binary(method) and is_binary(site_id) do
+    if read_method?(method) and Config.card_keys() != [],
+      do: compute_lease_expiry(verified, counted),
+      else: nil
   end
 
   defp lease_expires_at(_request, _verified, _counted, _site_id), do: nil
+
+  defp read_method?(method), do: String.upcase(method) in ["GET", "HEAD"]
 
   defp compute_lease_expiry(verified, counted) do
     lease_ends = System.system_time(:millisecond) + Config.lease_seconds() * 1_000

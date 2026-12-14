@@ -85,12 +85,14 @@ defmodule SiwaServer.Billing do
   @doc """
   Sets the customer's period that starts at `starts_at` to end at `ends_at`,
   opening it when there is none: Stripe's period of the customer's
-  subscription. A period still running at `starts_at` that began before it ends
-  there. A later period it would overlap is left as it is and the step fails,
-  for the job that asked to try again.
+  subscription. `price_version` records which pricing schedule (`"v2"` default,
+  or `"v1"` for legacy subscribers) governs the period. A period still running
+  at `starts_at` that began before it ends there. A later period it would
+  overlap is left as it is and the step fails, for the job that asked to try
+  again.
   """
-  @spec put_period(Customer.t(), DateTime.t(), DateTime.t()) :: Period.t()
-  def put_period(customer, starts_at, ends_at) do
+  @spec put_period(Customer.t(), DateTime.t(), DateTime.t(), String.t()) :: Period.t()
+  def put_period(customer, starts_at, ends_at, price_version \\ "v2") do
     now = DateTime.utc_now(:second)
     mine = from(p in Period, where: p.customer_id == ^customer.id)
 
@@ -100,14 +102,49 @@ defmodule SiwaServer.Billing do
     )
 
     {:ok, _opened_or_already_open} =
-      customer |> period(starts_at, ends_at) |> Repo.insert(on_conflict: :nothing)
+      customer
+      |> period(starts_at, ends_at, price_version)
+      |> Repo.insert(on_conflict: :nothing)
 
-    Repo.update_all(
-      where(mine, [p], p.starts_at == ^starts_at and p.ends_at != ^ends_at),
-      set: [ends_at: ends_at, updated_at: now]
-    )
+    existing = Repo.one!(where(mine, [p], p.starts_at == ^starts_at))
+    updates = period_sync_updates(existing, ends_at, price_version)
 
-    Repo.one!(where(mine, [p], p.starts_at == ^starts_at and p.ends_at == ^ends_at))
+    if updates != [] do
+      Repo.update_all(
+        where(mine, [p], p.id == ^existing.id),
+        set: updates ++ [updated_at: now]
+      )
+    end
+
+    Repo.one!(where(mine, [p], p.id == ^existing.id))
+  end
+
+  defp period_sync_updates(existing, ends_at, price_version) do
+    updates =
+      if DateTime.compare(existing.ends_at, ends_at) != :eq,
+        do: [ends_at: ends_at],
+        else: []
+
+    if existing.price_version != price_version do
+      base = [price_version: price_version]
+
+      max_agents_update =
+        if is_integer(existing.cap_cents) do
+          recomputed =
+            max(
+              existing.active_agents,
+              max_agents_for_period(existing.cap_cents, price_version)
+            )
+
+          [max_agents: recomputed]
+        else
+          []
+        end
+
+      updates ++ base ++ max_agents_update
+    else
+      updates
+    end
   end
 
   @doc """
@@ -173,7 +210,10 @@ defmodule SiwaServer.Billing do
         period =
           period &&
             period
-            |> change(cap_cents: cap_cents, max_agents: Price.max_agents(cap_cents))
+            |> change(
+              cap_cents: cap_cents,
+              max_agents: Price.max_agents(cap_cents, period.price_version)
+            )
             |> Repo.update!()
 
         {:ok, {customer, period}}
@@ -182,6 +222,8 @@ defmodule SiwaServer.Billing do
   end
 
   defp cap(params, period) do
+    version = if period, do: period.price_version, else: "v2"
+
     {%{}, %{capCents: :integer}}
     |> cast(params, [:capCents])
     |> then(fn changeset ->
@@ -190,11 +232,11 @@ defmodule SiwaServer.Billing do
         else: add_error(changeset, :capCents, "can't be blank; null means no cap")
     end)
     |> validate_number(:capCents,
-      greater_than_or_equal_to: Price.min_cap_cents(),
+      greater_than_or_equal_to: Price.min_cap_cents(version),
       less_than_or_equal_to: @max_integer
     )
     |> validate_change(:capCents, fn :capCents, cap_cents ->
-      if is_nil(period) or Price.within?(period.active_agents, cap_cents),
+      if is_nil(period) or Price.within?(period.active_agents, cap_cents, version),
         do: [],
         else: [capCents: "is below the fee this period has already reached"]
     end)
@@ -303,14 +345,14 @@ defmodule SiwaServer.Billing do
              where: p.customer_id == ^customer.id and p.ends_at <= fragment("now()"),
              order_by: [desc: p.ends_at],
              limit: 1,
-             select: {p.ends_at, fragment("now()")}
+             select: {p.ends_at, p.price_version, fragment("now()")}
          ) do
-      {last, now} ->
+      {last, last_price_version, now} ->
         {starts_at, ends_at} = advance_period(last, now)
 
         {:ok, _opened_or_already_open} =
           customer
-          |> period(starts_at, ends_at)
+          |> period(starts_at, ends_at, last_price_version)
           |> Repo.insert(on_conflict: :nothing)
 
         current_period(customer)
@@ -336,12 +378,23 @@ defmodule SiwaServer.Billing do
     end
   end
 
-  defp period(customer, starts_at, ends_at) do
+  defp period(customer, starts_at, ends_at, price_version \\ "v2") do
     %Period{
       customer_id: customer.id,
       cap_cents: customer.cap_cents,
-      max_agents: Price.max_agents(customer.cap_cents)
+      max_agents: max_agents_for_period(customer.cap_cents, price_version),
+      price_version: price_version
     }
     |> Period.changeset(%{starts_at: starts_at, ends_at: ends_at})
+  end
+
+  defp max_agents_for_period(nil, _price_version), do: nil
+
+  defp max_agents_for_period(cap_cents, price_version) when is_integer(cap_cents) do
+    if cap_cents < Price.min_cap_cents(price_version) do
+      Price.included_agents(price_version)
+    else
+      Price.max_agents(cap_cents, price_version)
+    end
   end
 end

@@ -216,7 +216,9 @@ defmodule SiwaServer.Readiness do
   end
 
   defp keystore_password_check do
-    if Config.keystore_password(),
+    password = Config.keystore_password()
+
+    if is_binary(password) and String.trim(password) != "",
       do: :ok,
       else: {:error, "keystore password is not configured"}
   end

@@ -121,12 +121,32 @@ defmodule SiwaServer.Billing.Stripe do
              start_time: starts_at,
              end_time: ends_at
            }) do
-      case summaries do
-        [] -> {:ok, 0}
-        [%{"aggregated_value" => value}] -> {:ok, value}
-      end
+      parse_meter_summaries(summaries)
     end
   end
+
+  @doc false
+  @spec parse_meter_summaries(term()) :: {:ok, number()} | error()
+  def parse_meter_summaries([]), do: {:ok, 0}
+
+  def parse_meter_summaries(summaries) when is_list(summaries) do
+    if Enum.all?(summaries, &valid_meter_summary?/1) do
+      latest =
+        Enum.max_by(summaries, fn summary ->
+          {summary["end_time"] || 0, summary["start_time"] || 0}
+        end)
+
+      {:ok, latest["aggregated_value"]}
+    else
+      {:error, {502, "Stripe returned an unexpected meter summary shape"}}
+    end
+  end
+
+  def parse_meter_summaries(_other),
+    do: {:error, {502, "Stripe returned an unexpected meter summary shape"}}
+
+  defp valid_meter_summary?(%{"aggregated_value" => value}) when is_number(value), do: true
+  defp valid_meter_summary?(_other), do: false
 
   @doc "Makes a Stripe object, or reads or lists them: the general form setup and checks use."
   @spec call(:get | :post | :delete, String.t(), map(), keyword()) :: answer()

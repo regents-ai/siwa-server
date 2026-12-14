@@ -758,12 +758,24 @@ console.log("NODE_MISC_OK");
     assert "x-siwa-pq-key-id" in py_site.SIGNED_HEADERS, "siwa_site.py missing x-siwa-pq-key-id"
     assert '"x-siwa-pq-key-id"' in open(JS_SITE, encoding="utf-8").read(), "siwa-site.mjs missing x-siwa-pq-key-id"
 
-    # 6b. HELP text parity between Python and Node clients
+    # 6b. HELP text parity between Python and Node clients (accounting for the two intentional
+    # Node-only ML-DSA-65 runtime notes verified by SiwaServer.AgentClientsTest).
     py_help_out = subprocess.check_output([PY_BIN, PY_AGENT, "--help"], text=True)
     js_help_out = subprocess.check_output([NODE_BIN, JS_AGENT, "--help"], text=True)
     py_help_body = py_help_out.split("\n\n", 1)[1]
     js_help_body = js_help_out.split("\n\n", 1)[1]
-    assert py_help_body == js_help_body, f"HELP mismatch between Python and Node clients!\nPY:\n{py_help_body}\nJS:\n{js_help_body}"
+    node_only_lines = [
+        "  (Node 25+ for native ML-DSA-65; optional @noble/post-quantum fallback is unverified)",
+        "                                   does not verify local ML-DSA-65 signing",
+    ]
+    js_lines = js_help_body.splitlines()
+    for note_line in node_only_lines:
+        assert note_line in js_lines, f"Expected Node-specific PQ help line missing: {note_line!r}"
+        js_lines.remove(note_line)
+    js_help_normalized = "\n".join(js_lines) + ("\n" if js_help_body.endswith("\n") else "")
+    assert py_help_body == js_help_normalized, (
+        f"HELP mismatch between Python and Node clients!\nPY:\n{py_help_body}\nJS:\n{js_help_normalized}"
+    )
 
     # 6c. Cross-language pq-enroll (Node native ML-DSA-65) + shared pq_key.json + Python (uv) & Node hybrid signing -> OTP 29 verification!
     uv_bin = _shutil.which("uv") or os.path.expanduser("~/.local/bin/uv")

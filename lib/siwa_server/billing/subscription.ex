@@ -53,7 +53,7 @@ defmodule SiwaServer.Billing.Subscription do
   defp returns_to?(url, origins) do
     case URI.new(url) do
       {:ok, %URI{scheme: "https", userinfo: nil, host: host, port: 443}} when is_binary(host) ->
-        ("https://" <> host) in origins
+        ("https://" <> String.downcase(host)) in origins
 
       _other ->
         false
@@ -205,7 +205,8 @@ defmodule SiwaServer.Billing.Subscription do
     if status in Billing.working_statuses() do
       case period_bounds(subscription, customer, id, accepted_price_ids) do
         {:ok, starts_at, ends_at} ->
-          Billing.put_period(customer, unix(starts_at), unix(ends_at))
+          price_version = select_period_price_version(subscription, accepted_price_ids)
+          Billing.put_period(customer, unix(starts_at), unix(ends_at), price_version)
           {:ok, :synced}
 
         :missing ->
@@ -215,6 +216,20 @@ defmodule SiwaServer.Billing.Subscription do
       {:ok, :synced}
     end
   end
+
+  @doc false
+  @spec select_period_price_version(map(), [String.t()]) :: String.t()
+  def select_period_price_version(subscription, [primary_price_id | _legacy] = accepted_price_ids) do
+    items = get_in(subscription, ["items", "data"]) || []
+
+    case Enum.find(items, &(get_in(&1, ["price", "id"]) in accepted_price_ids)) do
+      %{"price" => %{"id" => ^primary_price_id}} -> "v2"
+      %{} -> "v1"
+      nil -> "v2"
+    end
+  end
+
+  def select_period_price_version(_subscription, _accepted_price_ids), do: "v2"
 
   @doc false
   @spec select_period_bounds(map(), [String.t()]) ::

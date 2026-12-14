@@ -177,4 +177,21 @@ defmodule SiwaServer.ReadinessTest do
       refute String.contains?(message, "0xdeadbeef")
     end
   end
+
+  test "check/0 marks keystore_password unready when blank whitespace string is configured" do
+    :ok = Ecto.Adapters.SQL.Sandbox.checkout(SiwaServer.Repo)
+    Ecto.Adapters.SQL.Sandbox.mode(SiwaServer.Repo, {:shared, self()})
+
+    orig_siwa = Application.fetch_env!(:siwa_server, :siwa)
+    Application.put_env(:siwa_server, :siwa, Keyword.put(orig_siwa, :keystore_password, "   "))
+
+    on_exit(fn ->
+      Application.put_env(:siwa_server, :siwa, orig_siwa)
+    end)
+
+    result = Readiness.check()
+    assert result.checks.keystore_password == false
+    assert result.ready == false
+    assert result.failures.keystore_password == "keystore password is not configured"
+  end
 end

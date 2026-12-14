@@ -530,8 +530,11 @@ IO.puts("  -> 10. Price v1/v2 reconciliation, Config.Stripe redaction & Readines
 alias SiwaServer.Billing.Price
 assert.(Decimal.equal?(Price.fee_cents(500, "v2"), Decimal.new("0.0")), "v2 500 agents must be 0.0 cents")
 assert.(Decimal.equal?(Price.fee_cents(600, "v2"), Decimal.new("490.0")), "v2 600 agents must be 490.0 cents")
-assert.(Decimal.equal?(Price.fee_cents(10, "v1"), Decimal.new("9999.0")), "v1 10 agents must be 9999.0 cents")
-assert.(Price.included_agents("v1") == 0 and Price.included_agents("v2") == 500, "included_agents must dispatch on version")
+assert.(Decimal.equal?(Price.fee_cents(1_000, "v1"), Decimal.new("9900.0")), "v1 1,000 agents must be 9900.0 cents")
+assert.(Decimal.equal?(Price.fee_cents(1_010, "v1"), Decimal.new("9999.0")), "v1 1,010 agents must be 9999.0 cents")
+assert.(Price.included_agents("v1") == 1_000 and Price.included_agents("v2") == 500, "included_agents must dispatch on version")
+assert.(Price.min_cap_cents("v1") == 9_900 and Price.min_cap_cents("v2") == 0, "min_cap_cents must dispatch on version")
+assert.(Price.max_agents(9_900, "v1") == 1_000 and Price.max_agents(0, "v2") == 500, "max_agents must dispatch on version")
 
 orig_stripe = Application.fetch_env!(:siwa_server, :stripe)
 Application.put_env(:siwa_server, :stripe,

@@ -92,7 +92,7 @@ defmodule SiwaServer.Billing.Invoices do
   def agents_billed(%{"lines" => %{"data" => lines}}) when is_list(lines) do
     lines
     |> Enum.reject(&is_nil(&1["pricing"]["unit_amount_decimal"]))
-    |> Enum.map(&parse_quantity(&1["quantity_decimal"]))
+    |> Enum.map(&parse_quantity(&1["quantity_decimal"] || &1["quantity"]))
     |> Enum.reduce(Decimal.new(0), &Decimal.add/2)
   end
 
