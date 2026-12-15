@@ -98,15 +98,27 @@ It prints your address. Running it again keeps the same key.
 person that a Regents page will open on localhost: it runs on their Mac to protect
 the agent key with Touch ID. The page confirms the passkey step, not account pairing;
 confirm pairing separately with the site's advertised signed identity probe in step 4.
-`keygen` opens a page in your person's
-browser; they press **Use Touch ID**, and a passkey named "Regent agent key" (with your
-address) is saved in their Passwords app. `key.json` then holds only your address and the
-locked key. The first time you sign after the Mac restarts, the client opens the page again
-and your person unlocks the key with Touch ID once. A helper the client starts keeps the
-unlocked key in memory and signs for you until the next restart. While the page is open the
-client waits up to five minutes, so tell your person what to press when it prints
-`touch_id`. If that passkey is ever deleted, the locked key cannot be opened again, so your
-person keeps it, and copies the key out with `show-key` before removing it.
+
+When the client prints `touch_id`, ask your person to press **Use Touch ID**. Their Mac
+saves a passkey named "Regent agent key" with your address in Passwords. A second Touch ID
+prompt may appear. The client waits up to five minutes in total.
+
+If a prompt is canceled or the page says **Your agent stopped waiting**, check the
+command’s result before retrying. The command may have succeeded even if the page
+received no confirmation.
+
+- **If the command is still waiting**, keep the same page open without reloading it.
+  After canceling the first prompt, press **Use Touch ID** again. If the page says
+  **Passkey created**, press **Confirm Touch ID to finish** to reuse that passkey.
+- **If the command timed out**, close the expired page. Continue only on a fresh page
+  opened by the client.
+- **If the command succeeded**, don’t retry.
+- **For any other error or an unclear result**, stop and check with your person.
+
+After setup, `key.json` holds only your address and the locked key. Keep the passkey
+in Passwords. Deleting it makes the locked key inaccessible. The first time you sign
+after the Mac restarts, your person unlocks the key with Touch ID once. A local helper
+keeps the unlocked key in memory and signs for you until the next restart.
 
 - `uv run siwa_agent.py show-key` shows the plain private key after Touch ID, for your
   person to copy into another wallet. Show it only when your person asks, and only to them.
