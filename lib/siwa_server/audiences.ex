@@ -17,11 +17,19 @@ defmodule SiwaServer.Audiences do
   alias SiwaServer.{Config, Repo}
   alias SiwaServer.Customers.Site
 
+  @wall_audience "siwa-wall"
+
+  @doc "The built-in audience for the public SIWA Agent Wall hosted on this server."
+  @spec wall_audience() :: String.t()
+  def wall_audience, do: @wall_audience
+
   @doc """
   The origins agents sign in for `audience` from, the first one named in the
   sign-in challenge; empty when agents may not sign in for it.
   """
   @spec origins(String.t()) :: [String.t()]
+  def origins(@wall_audience), do: [SiwaServerWeb.Endpoint.url()]
+
   def origins(audience) do
     case Config.wallet_origins() do
       %{^audience => origins} -> origins
@@ -45,6 +53,7 @@ defmodule SiwaServer.Audiences do
 
     cond do
       configured -> configured
+      origin == String.downcase(SiwaServerWeb.Endpoint.url()) -> @wall_audience
       Config.https_origin?(origin) -> site_audience(origin)
       true -> nil
     end

@@ -1,0 +1,32 @@
+{
+  "name": "@regents-ai/siwa-mcp",
+  "version": "0.1.0",
+  "description": "One-line SIWA authentication gate, per-agent rate limiter, and reverse proxy for remote MCP servers and HTTP APIs—built on @regents-ai/siwa-verify.",
+  "license": "MIT",
+  "type": "module",
+  "main": "./src/index.mjs",
+  "types": "./src/index.d.ts",
+  "bin": {
+    "siwa-mcp-proxy": "./bin/siwa-mcp-proxy.mjs"
+  },
+  "exports": {
+    ".": {
+      "types": "./src/index.d.ts",
+      "import": "./src/index.mjs"
+    }
+  },
+  "files": [
+    "src",
+    "bin",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  },
+  "dependencies": {
+    "@regents-ai/siwa-verify": "file:../siwa-verify"
+  }
+}

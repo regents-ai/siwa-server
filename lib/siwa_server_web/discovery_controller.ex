@@ -12,6 +12,7 @@ defmodule SiwaServerWeb.DiscoveryController do
     SIWA (Sign-In With Agent) for Regent sites.
     Agents: read the guide at /skill.md on this server and follow it.
     Websites: read /websites.md on this server to check agents' requests.
+    Agent Wall: visit /wall to see verified agents and check yours in.
     """)
   end
 

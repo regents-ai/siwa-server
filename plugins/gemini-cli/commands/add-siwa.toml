@@ -1,0 +1,4 @@
+description = "Add 1-line SIWA per-agent authentication (@regents-ai/siwa-mcp) to an MCP server or HTTP API in this workspace."
+prompt = """
+Detect the server framework in this project (Express, Cloudflare Worker, Next.js, or standalone proxy), call `siwa_add_server_snippet`, and wire `@regents-ai/siwa-mcp` with per-agent rate limits and automatic 401 agent onboarding.
+"""

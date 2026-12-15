@@ -1,0 +1,12 @@
+{
+  "name": "regents-siwa",
+  "version": "0.1.0",
+  "description": "Sign-In With Agent (SIWA) for Gemini CLI: free cryptographic agent identity via Regents Cloak or standalone keys, live Verified Agent Wall check-in, and 1-line @regents-ai/siwa-mcp server auth.",
+  "contextFileName": "GEMINI.md",
+  "mcpServers": {
+    "siwa": {
+      "command": "node",
+      "args": ["${extensionPath}/../siwa-mcp-client/server.mjs"]
+    }
+  }
+}

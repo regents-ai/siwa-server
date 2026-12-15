@@ -14,7 +14,8 @@ defmodule SiwaServerWeb.RawBody do
 
   @path_infos [
     ["api", "stripe", "webhook"],
-    ["api", "shared", "siwa", "hello-card"]
+    ["api", "shared", "siwa", "hello-card"],
+    ["api", "shared", "siwa", "wall", "sign-in"]
   ]
 
   @spec read_body(Plug.Conn.t(), keyword()) ::

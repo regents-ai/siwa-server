@@ -11,6 +11,12 @@ defmodule Mix.Tasks.SiwaServer.ContractCheck do
     {"GET", "/healthz"} => MapSet.new(~w(200)),
     {"GET", "/readyz"} => MapSet.new(~w(200 503)),
     {"GET", "/stats/daily"} => MapSet.new(~w(200 429 503)),
+    {"GET", "/wall"} => MapSet.new(~w(200 429 503)),
+    {"GET", "/passports/{subject}"} => MapSet.new(~w(200 400 404 429 503)),
+    {"GET", "/api/shared/siwa/wall"} => MapSet.new(~w(200 429 503)),
+    {"GET", "/api/shared/siwa/passports/{subject}"} => MapSet.new(~w(200 400 404 429 503)),
+    {"POST", "/api/shared/siwa/wall/sign-in"} =>
+      MapSet.new(~w(200 400 401 409 413 415 429 500 502 503)),
     {"GET", "/regent-services-contract.openapiv3.yaml"} => MapSet.new(~w(200)),
     {"GET", "/api/shared/siwa/audiences"} => MapSet.new(~w(200)),
     {"GET", "/api/shared/siwa/audience"} => MapSet.new(~w(200 400 404 429 503)),

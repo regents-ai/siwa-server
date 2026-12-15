@@ -19,7 +19,8 @@ defmodule SiwaServerWeb.Router do
         :siwa_audience,
         :siwa_hello_card,
         :siwa_pq_enroll,
-        :siwa_lease_state
+        :siwa_lease_state,
+        :siwa_wall_write
       ] do
     pipeline name do
       plug :accepts, ["json"]
@@ -57,6 +58,10 @@ defmodule SiwaServerWeb.Router do
     plug SiwaServerWeb.Plugs.RateLimit, name: :siwa_daily_stats
   end
 
+  pipeline :wall_read do
+    plug SiwaServerWeb.Plugs.RateLimit, name: :siwa_wall_read
+  end
+
   scope "/", SiwaServerWeb do
     get "/", DiscoveryController, :root
     get "/healthz", DiscoveryController, :healthz
@@ -69,6 +74,19 @@ defmodule SiwaServerWeb.Router do
   scope "/", SiwaServerWeb do
     pipe_through :daily_stats
     get "/stats/daily", DiscoveryController, :daily_stats
+  end
+
+  scope "/", SiwaServerWeb do
+    pipe_through :wall_read
+    get "/wall", WallController, :index
+    get "/passports/:subject", WallController, :passport
+    get "/api/shared/siwa/wall", WallController, :api_index
+    get "/api/shared/siwa/passports/:subject", WallController, :api_passport
+  end
+
+  scope "/api/shared/siwa", SiwaServerWeb do
+    pipe_through :siwa_wall_write
+    post "/wall/sign-in", WallController, :sign_in
   end
 
   scope "/api/shared/siwa", SiwaServerWeb do

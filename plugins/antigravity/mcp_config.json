@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "regents-siwa": {
+      "command": "node",
+      "args": ["../siwa-mcp-client/server.mjs"]
+    }
+  }
+}

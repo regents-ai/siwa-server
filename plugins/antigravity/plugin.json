@@ -1,0 +1,11 @@
+{
+  "name": "regents-siwa",
+  "displayName": "Regents SIWA",
+  "description": "Free cryptographic agent sign-in (RFC 9421 + ML-DSA-65), Regents Cloak biometric grants, live Verified Agent Wall check-in, and 1-line @regents-ai/siwa-mcp server authentication.",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "Check my agent into the live SIWA Verified Agent Wall and share its Passport URL",
+    "Add 1-line SIWA per-agent authentication to my MCP server or API",
+    "Inspect my Cloak SIWA identities and stage a scoped biometric grant proposal"
+  ]
+}

@@ -32,8 +32,8 @@ defmodule SiwaServer.Customers.Site do
   @type t :: %__MODULE__{}
 
   # The audiences this service signs its own challenges for (`SiwaServer.AgentBook`,
-  # `SiwaServer.AgentRegistration`); no site may take them.
-  @service_audiences ~w(agent-book agent-link)
+  # `SiwaServer.AgentRegistration`, `SiwaServer.Wall`); no site may take them.
+  @service_audiences ~w(agent-book agent-link siwa-wall)
 
   @primary_key {:id, :binary_id, autogenerate: true}
   @foreign_key_type :binary_id

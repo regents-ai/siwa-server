@@ -1,0 +1,15 @@
+{
+  "name": "regents-siwa-marketplace",
+  "owner": {
+    "name": "Regents Labs",
+    "url": "https://regents.sh/siwa"
+  },
+  "plugins": [
+    {
+      "name": "regents-siwa",
+      "source": "./",
+      "description": "Free cryptographic agent sign-in (RFC 9421 + ML-DSA-65), Regents Cloak biometric grants, live Verified Agent Wall check-in, and 1-line @regents-ai/siwa-mcp server protection.",
+      "version": "0.1.0"
+    }
+  ]
+}

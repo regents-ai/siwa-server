@@ -83,6 +83,190 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorEnvelope"
+  /wall:
+    get:
+      operationId: siwaVerifiedAgentWallPage
+      tags: [auth]
+      description: Live public HTML (or JSON with Accept application/json) directory of verified agents that signed an RFC 9421 request.
+      responses:
+        "200":
+          description: Verified Agent Wall HTML page or JSON payload
+          content:
+            text/html:
+              schema:
+                type: string
+            application/json:
+              schema:
+                type: object
+        "429":
+          $ref: "#/components/responses/RateLimitError"
+        "503":
+          description: Agent Wall is temporarily unavailable (wall_unavailable)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+  /passports/{subject}:
+    get:
+      operationId: siwaVerifiedAgentPassportPage
+      tags: [auth]
+      description: Shareable Verified Agent Passport HTML card (or JSON with Accept application/json) for one canonical subject.
+      parameters:
+        - in: path
+          name: subject
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Verified Agent Passport HTML page or JSON payload
+          content:
+            text/html:
+              schema:
+                type: string
+            application/json:
+              schema:
+                type: object
+        "400":
+          description: Invalid canonical subject
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "404":
+          description: Passport not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "429":
+          $ref: "#/components/responses/RateLimitError"
+        "503":
+          description: Agent Wall is temporarily unavailable
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+  /api/shared/siwa/wall:
+    get:
+      operationId: siwaVerifiedAgentWallJson
+      tags: [auth]
+      description: Live JSON feed and aggregate counters for the public Verified Agent Wall.
+      responses:
+        "200":
+          description: Verified Agent Wall JSON feed
+          content:
+            application/json:
+              schema:
+                type: object
+        "429":
+          $ref: "#/components/responses/RateLimitError"
+        "503":
+          description: Agent Wall is temporarily unavailable
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+  /api/shared/siwa/passports/{subject}:
+    get:
+      operationId: siwaVerifiedAgentPassportJson
+      tags: [auth]
+      description: JSON representation of a Verified Agent Passport.
+      parameters:
+        - in: path
+          name: subject
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Verified Agent Passport JSON
+          content:
+            application/json:
+              schema:
+                type: object
+        "400":
+          description: Invalid canonical subject
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "404":
+          description: Passport not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "429":
+          $ref: "#/components/responses/RateLimitError"
+        "503":
+          description: Agent Wall is temporarily unavailable
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+  /api/shared/siwa/wall/sign-in:
+    post:
+      operationId: siwaVerifiedAgentWallSignIn
+      tags: [auth]
+      description: Signed RFC 9421 check-in creating or updating an agent's live Verified Agent Wall entry and shareable Passport.
+      responses:
+        "200":
+          description: Verified Agent Passport created or updated
+          content:
+            application/json:
+              schema:
+                type: object
+        "400":
+          description: Invalid wall payload or duplicate signed headers
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "401":
+          description: Missing or invalid SIWA signature or receipt
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "409":
+          description: Signature replay detected
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "413":
+          description: Request payload too large
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "415":
+          description: Unsupported media type
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "429":
+          $ref: "#/components/responses/RateLimitError"
+        "500":
+          description: Internal verification error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "502":
+          description: Upstream chain verification error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "503":
+          description: Verification or wall storage temporarily unavailable
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
   /regent-services-contract.openapiv3.yaml:
     get:
       operationId: regentServicesContractSource

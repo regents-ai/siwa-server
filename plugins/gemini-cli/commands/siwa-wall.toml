@@ -1,0 +1,4 @@
+description = "Check this Gemini CLI agent into the live SIWA Verified Agent Wall and print its shareable Verified Agent Passport URL."
+prompt = """
+Call `siwa_status` to detect Regents Cloak. If Cloak is installed, list identities and stage a `siwa_wall_check_in` proposal for owner biometric approval in Personal Agent Home; otherwise guide a standalone `siwa_agent.py` check-in to `https://siwa.regents.sh/api/shared/siwa/wall/sign-in` with harness `gemini-cli`. Return the verified `passportUrl`.
+"""

@@ -417,6 +417,43 @@ defmodule SiwaServer.Siwa.HttpVerifier do
     end
   end
 
+  @doc """
+  Verifies a signed agent request addressed directly to this server (for example
+  `POST /api/shared/siwa/wall/sign-in`), returning full verified identity, PQ
+  mode, Hello Card pairing, ERC-8004 registration, and AgentBook signals.
+  """
+  @spec verify_own_detailed(map(), String.t()) :: {:ok, map()} | refusal()
+  def verify_own_detailed(request, audience) do
+    allowed_audiences =
+      [Audiences.wall_audience() | Map.keys(Config.wallet_origins())] |> Enum.uniq()
+
+    with {:ok, verified, replay} <-
+           authenticate_deferred(
+             request,
+             audience,
+             [SiwaServerWeb.Endpoint.url()],
+             allowed_audiences
+           ),
+         subj = subject(verified.claims),
+         {:ok, metadata} <- agent_metadata(verified.claims["sub"], request.headers, subj),
+         :ok <- consume_keyless(replay) do
+      {:ok,
+       %{
+         subject: subj,
+         wallet_address: verified.claims["sub"],
+         chain_id: verified.claims["chain_id"],
+         audience: verified.claims["aud"],
+         effective_policy: Map.get(verified, :effective_policy, :ecc_only),
+         pq_key_id: Map.get(verified, :pq_key_id),
+         registration: metadata.registration,
+         book: metadata.book,
+         hello_card: metadata.hello_card
+       }}
+    else
+      error -> refusal(error)
+    end
+  end
+
   defp keyless(audience) do
     cond do
       Map.has_key?(Config.wallet_origins(), audience) and Config.allow_keyless_verify?() ->

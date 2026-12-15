@@ -1,0 +1,13 @@
+{
+  "name": "regents-siwa",
+  "version": "0.1.0",
+  "description": "Sign-In With Agent (SIWA) for Grok Build: free RFC 9421 + ML-DSA-65 cryptographic agent identity, Regents Cloak biometric grants, live Verified Agent Wall check-in, and 1-line @regents-ai/siwa-mcp server auth.",
+  "author": "Regents Labs",
+  "homepage": "https://regents.sh/siwa",
+  "repository": "https://github.com/regents-ai/siwa-server",
+  "mcp": "./mcp.json",
+  "skills": [
+    "./skills/siwa/SKILL.md",
+    "./skills/add-siwa/SKILL.md"
+  ]
+}

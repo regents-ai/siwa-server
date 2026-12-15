@@ -48,7 +48,10 @@ defmodule SiwaServer.RateLimiter do
     siwa_daily_stats: [limit: 120, window_ms: 60_000],
     # Bounds how many invalid-signature webhook payloads one IP can place in the
     # Stripe quarantine per minute so strangers cannot crowd out real events.
-    siwa_webhook_quarantine: [limit: 10, window_ms: 60_000]
+    siwa_webhook_quarantine: [limit: 10, window_ms: 60_000],
+    # Public Agent Wall & Verified Agent Passport read/write budgets.
+    siwa_wall_read: [limit: 120, window_ms: 60_000],
+    siwa_wall_write: [limit: 30, window_ms: 60_000]
   }
 
   @doc "Counts one request under `name` and `key`; the wait in ms once the window is full, or `:unavailable` on a transient DB error."

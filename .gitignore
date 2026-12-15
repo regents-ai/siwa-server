@@ -48,3 +48,4 @@ e2e/test-results/
 
 # Local Node SDK dependencies.
 sdk/siwa-verify/node_modules/
+sdk/siwa-mcp/node_modules/

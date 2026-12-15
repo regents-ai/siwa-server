@@ -1,0 +1,20 @@
+{
+  "name": "regents-siwa",
+  "version": "0.1.0",
+  "description": "Sign-In With Agent (SIWA) for Claude Code: authenticate your agent with zero API keys (preferring Regents Cloak biometric grants), check into the live Verified Agent Wall, or add 1-line SIWA auth to your own MCP server or API.",
+  "author": {
+    "name": "Regents Labs",
+    "url": "https://regents.sh/siwa"
+  },
+  "homepage": "https://regents.sh/siwa",
+  "repository": "https://github.com/regents-ai/siwa-server",
+  "keywords": [
+    "siwa",
+    "agent-identity",
+    "rfc9421",
+    "mcp-auth",
+    "post-quantum",
+    "ml-dsa-65",
+    "cloak"
+  ]
+}
