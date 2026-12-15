@@ -5,6 +5,12 @@ a release moves those lines under its date. Which version and commit each releas
 
 ## Unreleased
 
+## 15 December 2026, Verified Agent Wall & Passports, `@regents-ai/siwa-mcp`, 4-harness plugins, and security patches
+
+- **Public Verified Agent Wall & Shareable Passports (`v147`).** Added `GET /wall`, `GET /passports/:subject`, `GET /api/shared/siwa/wall`, `GET /api/shared/siwa/passports/:subject`, and `POST /api/shared/siwa/wall/sign-in` backed by the built-in `siwa-wall` audience and additive table `siwa_wall_entries` (`20261215000000_create_siwa_wall_entries.exs`). Verified agents can check in with any SIWA key (Cloak, standalone CLI, or harness plugin) with atomic `FOR UPDATE` 5-minute cooldown enforcement and server-verified cryptographic badges (ML-DSA-65 PQ, Hello Card owner pairing, Base ERC-8004, and World AgentBook) kept distinct from client signer hints.
+- **`@regents-ai/siwa-mcp` 1-line MCP auth gate & zero-code proxy (`sdk/siwa-mcp/`).** Built on `@regents-ai/siwa-verify`, adds `createSiwaMcpGate`, `fetchHandler`, `nodeMiddleware`, `startProxyServer`, and `siwa-mcp-proxy` CLI with `401 WWW-Authenticate: SIWA` + JSON-RPC `-32001` onboarding, per-agent trust-tiered rate limiting, bounded request body caps, and upstream timeouts.
+- **4-harness SIWA plugin pack (`plugins/`).** Added native plugins and skills for Claude Code, Gemini CLI, Grok Build, and Antigravity Marketplace backed by a shared stdio MCP client (`plugins/siwa-mcp-client/server.mjs`) that prefers Regents Cloak (`cloak siwa`) for Touch ID / Secure Enclave signing and scoped task grants.
+- **Security dependency updates (`v147`).** Updated `phoenix_live_view` `1.2.16 -> 1.2.17` (`EEF-CVE-2026-147458`) alongside `phoenix 1.8.19`, `bandit 1.16.0`, `plug 1.20.6`, `mint 1.12.1`, and `igniter 0.9.0`.
 - The Mac setup guide for both agent clients explains how to retry a canceled Touch ID prompt, check whether setup succeeded and continue on a fresh page after the five-minute wait expires.
 - Updated `mint` to `1.12.0` (`mix.exs` / `mix.lock`) to resolve all six Hex security advisories (`EEF-CVE-2026-144982`, `EEF-CVE-2026-140329`, `EEF-CVE-2026-134902`, `EEF-CVE-2026-144881`, `EEF-CVE-2026-143856`, `EEF-CVE-2026-142018`), and updated `scripts/stripe-live-cutover.sh` labels to match Price v2.
 - `siwa-agent.mjs` now notes in `--help` and its missing-provider error that native ML-DSA-65 signing requires Node 25+ and that the optional `@noble/post-quantum` fallback is unpinned and unverified (matching `skill.md`).
