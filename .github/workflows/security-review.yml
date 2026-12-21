@@ -1,0 +1,181 @@
+name: Security Review
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  security-checks:
+    name: Format, Compile, Audit & Threat-Model Drift
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Erlang & Elixir
+        uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1
+        with:
+          elixir-version: "1.20.5"
+          otp-version: "29.1.2"
+
+      - name: Cache Mix dependencies and build artifacts
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            deps
+            _build
+          key: mix-${{ runner.os }}-elixir1.20.5-otp29.1.2-${{ hashFiles('mix.lock') }}
+          restore-keys: mix-${{ runner.os }}-elixir1.20.5-otp29.1.2-
+
+      - name: Fetch locked dependencies
+        run: mix deps.get --check-locked
+
+      - name: Check formatting
+        run: mix format --check-formatted
+
+      - name: Compile with warnings as errors
+        run: mix compile --warnings-as-errors
+
+      - name: Audit Hex dependencies
+        run: mix hex.audit
+
+      - name: Check threat-model drift on security-sensitive changes
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_REF: ${{ github.base_ref }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+        run: |
+          python3 - <<'PY'
+          import os
+          import re
+          import subprocess
+          import sys
+
+          base_ref = f"origin/{os.environ['BASE_REF']}"
+          changed = subprocess.check_output(
+              ["git", "diff", "--name-only", f"{base_ref}...HEAD"],
+              text=True,
+          ).splitlines()
+
+          sensitive_prefixes = (
+              "lib/siwa_server/post_quantum/",
+              "lib/siwa_server/siwa/",
+              "lib/siwa_server_web/plugs/",
+          )
+          sensitive_exact = {"fly.toml", "Dockerfile"}
+
+          touched_sensitive = [
+              path for path in changed
+              if path.startswith(sensitive_prefixes) or path in sensitive_exact
+          ]
+
+          if not touched_sensitive:
+              print("No security-sensitive paths modified; threat-model check passed.")
+              sys.exit(0)
+
+          if "THREAT_MODEL.md" in changed:
+              print("THREAT_MODEL.md updated alongside security-sensitive changes.")
+              sys.exit(0)
+
+          pr_body = os.environ.get("PR_BODY", "")
+          commit_log = subprocess.check_output(
+              ["git", "log", "--format=%B", f"{base_ref}..HEAD"],
+              text=True,
+          )
+          reviewed_re = re.compile(r"(?im)^\s*Threat-Model:\s*reviewed\b")
+          if reviewed_re.search(pr_body) or reviewed_re.search(commit_log):
+              print("Threat-Model: reviewed acknowledgement found.")
+              sys.exit(0)
+
+          print("::error::Security-sensitive files changed without updating THREAT_MODEL.md:")
+          for path in touched_sensitive:
+              print(f"  - {path}")
+          print(
+              "\nUpdate THREAT_MODEL.md to reflect any trust-boundary or invariant changes, "
+              "or add `Threat-Model: reviewed` on its own line in the PR description or commit message."
+          )
+          sys.exit(1)
+          PY
+
+      - name: Optional AI security review
+        if: github.event_name == 'pull_request'
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          if [ -z "${ANTHROPIC_API_KEY:-}" ]; then
+            echo "ANTHROPIC_API_KEY secret is not configured; skipping optional AI security review."
+            exit 0
+          fi
+
+          python3 - <<'PY'
+          import json
+          import os
+          import subprocess
+          import urllib.request
+
+          base_ref = f"origin/{os.environ['BASE_REF']}"
+          diff = subprocess.check_output(
+              ["git", "diff", f"{base_ref}...HEAD"],
+              text=True,
+          )
+          if not diff.strip():
+              print("Empty diff; skipping AI security review.")
+              raise SystemExit(0)
+
+          with open("THREAT_MODEL.md", "r", encoding="utf-8") as fh:
+              threat_model = fh.read()[:12000]
+
+          prompt = (
+              "Review the following pull request diff for security regressions against the "
+              "repository THREAT_MODEL.md (auth, post-quantum downgrade protection, replay "
+              "safety, rate limits, SSRF, secrets, DB isolation). Report concrete findings "
+              "with file paths and severity, or state 'No security findings.'\n\n"
+              "=== THREAT_MODEL.md ===\n"
+              f"{threat_model}\n\n"
+              "=== GIT DIFF (truncated to 30000 chars) ===\n"
+              f"{diff[:30000]}"
+          )
+
+          payload = json.dumps({
+              "model": "claude-sonnet-4-5",
+              "max_tokens": 1200,
+              "messages": [{"role": "user", "content": prompt}],
+          }).encode("utf-8")
+
+          req = urllib.request.Request(
+              "https://api.anthropic.com/v1/messages",
+              data=payload,
+              headers={
+                  "content-type": "application/json",
+                  "x-api-key": os.environ["ANTHROPIC_API_KEY"],
+                  "anthropic-version": "2023-06-01",
+              },
+              method="POST",
+          )
+
+          try:
+              with urllib.request.urlopen(req, timeout=60) as resp:
+                  body = json.loads(resp.read().decode("utf-8"))
+              text = "\n".join(
+                  block.get("text", "")
+                  for block in body.get("content", [])
+                  if block.get("type") == "text"
+              )
+              summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+              if summary_path:
+                  with open(summary_path, "a", encoding="utf-8") as fh:
+                      fh.write("## AI Security Review\n\n" + text + "\n")
+              print(text)
+          except Exception as exc:
+              print(f"::warning::Optional AI security review could not complete: {exc}")
+          PY
