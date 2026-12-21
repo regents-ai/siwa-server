@@ -50,9 +50,29 @@ defmodule SiwaServer.Customers.SiteVerificationEvent do
   """
   @spec record(map()) :: :ok
   def record(attrs) when is_map(attrs) do
-    now = DateTime.utc_now()
+    record_batch([attrs])
+  end
 
-    entry = %__MODULE__{
+  @doc """
+  Best-effort multi-row insert of buffered verification events in one query.
+  Never raises on transient DB errors.
+  """
+  @spec record_batch([map()]) :: :ok
+  def record_batch([]), do: :ok
+
+  def record_batch(list) when is_list(list) do
+    rows = Enum.map(list, &build_row/1)
+    Repo.insert_all(__MODULE__, rows, log: false)
+    :ok
+  rescue
+    _error in [DBConnection.ConnectionError, Postgrex.Error] -> :ok
+  end
+
+  defp build_row(attrs) do
+    now = Map.get(attrs, :inserted_at) || DateTime.utc_now()
+
+    %{
+      id: Ecto.UUID.generate(),
       site_id: Map.fetch!(attrs, :site_id),
       outcome: Map.fetch!(attrs, :outcome),
       http_status: Map.fetch!(attrs, :http_status),
@@ -72,11 +92,6 @@ defmodule SiwaServer.Customers.SiteVerificationEvent do
       latency_ms: max(attrs[:latency_ms] || 0, 0),
       inserted_at: now
     }
-
-    Repo.insert(entry, log: false)
-    :ok
-  rescue
-    _error in [DBConnection.ConnectionError, Postgrex.Error] -> :ok
   end
 
   @doc "Lists the most recent `limit` verification events for `site_id`."

@@ -30,7 +30,7 @@ defmodule SiwaServer.Billing do
   import Ecto.Changeset
   import Ecto.Query
 
-  alias SiwaServer.Billing.{ActiveAgent, Period, Price}
+  alias SiwaServer.Billing.{ActiveAgent, AgentCache, Period, Price}
   alias SiwaServer.Customers.{Customer, Site}
   alias SiwaServer.Repo
 
@@ -152,9 +152,31 @@ defmodule SiwaServer.Billing do
   first time this period, `{:ok, false}` after. A new agent the period's cap
   has no room for is refused; the caller's transaction then rolls back, so the
   agent's row goes too.
+
+  Repeat calls for an already-committed `(period.id, subject)` short-circuit via
+  `SiwaServer.Billing.AgentCache` without touching `monthly_active_agents`.
+  Callers running inside `Repo.transact/1` must invoke `remember_counted/2`
+  after the transaction commits.
   """
   @spec count_agent(Period.t(), Site.t(), String.t()) :: {:ok, boolean()} | refusal()
   def count_agent(period, site, subject) do
+    if AgentCache.member?(period.id, subject) do
+      {:ok, false}
+    else
+      count_agent_in_db(period, site, subject)
+    end
+  end
+
+  @doc "Records `(period, subject)` in the bounded ETS cache after durable commit."
+  @spec remember_counted(Period.t(), String.t()) :: :ok
+  def remember_counted(%Period{id: period_id, ends_at: ends_at}, subject)
+      when is_binary(period_id) and is_binary(subject) do
+    AgentCache.put(period_id, ends_at, subject)
+  end
+
+  # Fixed SQL with bound parameters.
+  # sobelow_skip ["SQL.Query"]
+  defp count_agent_in_db(period, site, subject) do
     %{num_rows: inserted} =
       Repo.query!(
         """
@@ -173,9 +195,16 @@ defmodule SiwaServer.Billing do
       )
 
     cond do
-      inserted == 0 -> {:ok, false}
-      room?(period) -> {:ok, true}
-      true -> {:error, {402, "agent_cap_reached", "this site's customer has reached its cap"}}
+      inserted == 0 ->
+        if not Repo.in_transaction?(), do: remember_counted(period, subject)
+        {:ok, false}
+
+      room?(period) ->
+        if not Repo.in_transaction?(), do: remember_counted(period, subject)
+        {:ok, true}
+
+      true ->
+        {:error, {402, "agent_cap_reached", "this site's customer has reached its cap"}}
     end
   end
 

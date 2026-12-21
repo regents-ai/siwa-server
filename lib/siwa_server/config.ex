@@ -48,6 +48,26 @@ defmodule SiwaServer.Config do
   def keystore_password, do: Keyword.fetch!(siwa(), :keystore_password)
 
   @doc """
+  Which runtime plane this node serves (`:all` default, `:verify` for
+  horizontally scaled verification replicas without Oban worker queues, or
+  `:control` for dedicated control/billing worker nodes).
+  """
+  @spec runtime_plane() :: :all | :verify | :control
+  def runtime_plane, do: Application.get_env(:siwa_server, :runtime_plane, :all)
+
+  @doc "Parses `SIWA_RUNTIME_PLANE` (`all`, `verify`, or `control`)."
+  @spec runtime_plane!(String.t() | nil) :: :all | :verify | :control
+  def runtime_plane!(nil), do: :all
+  def runtime_plane!("all"), do: :all
+  def runtime_plane!("verify"), do: :verify
+  def runtime_plane!("control"), do: :control
+
+  def runtime_plane!(other) do
+    raise ArgumentError,
+          "SIWA_RUNTIME_PLANE must be all, verify, or control, got #{inspect(other)}"
+  end
+
+  @doc """
   Whether legacy keyless `HttpVerifier.verify/2` is enabled for `SIWA_WALLET_ORIGINS`.
   Defaults to `true`; flip `SIWA_ALLOW_KEYLESS_VERIFY=false` once all internal Regent
   sites have migrated to `internal` server keys (`siwa_sk_*`).

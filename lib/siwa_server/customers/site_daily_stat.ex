@@ -103,6 +103,89 @@ defmodule SiwaServer.Customers.SiteDailyStat do
   end
 
   @doc """
+  Best-effort bulk flush of coalesced per-`(site_id, day)` tallies and unique
+  `(site_id, day, subject)` pairs in at most two PostgreSQL queries.
+  """
+  # Fixed SQL with bound array parameters.
+  # sobelow_skip ["SQL.Query"]
+  @spec record_batch([map()], [{String.t(), Date.t(), String.t()}]) :: :ok
+  def record_batch([], []), do: :ok
+
+  def record_batch(day_entries, unique_agent_triples)
+      when is_list(day_entries) and is_list(unique_agent_triples) do
+    unique_counts = insert_daily_agents_batch(unique_agent_triples)
+
+    if day_entries != [] do
+      site_ids = Enum.map(day_entries, fn e -> Ecto.UUID.dump!(e.site_id) end)
+      days = Enum.map(day_entries, & &1.day)
+      verified = Enum.map(day_entries, & &1.verified_requests)
+      refused = Enum.map(day_entries, & &1.refused_requests)
+      policy = Enum.map(day_entries, & &1.policy_refusals)
+      blocked = Enum.map(day_entries, & &1.blocked_refusals)
+
+      uniques =
+        Enum.map(day_entries, fn e -> Map.get(unique_counts, {e.site_id, e.day}, 0) end)
+
+      Repo.query(
+        """
+        INSERT INTO site_daily_stats (
+          site_id, day, verified_requests, refused_requests,
+          policy_refusals, blocked_refusals, unique_agents
+        )
+        SELECT *
+        FROM UNNEST(
+          $1::uuid[], $2::date[], $3::bigint[], $4::bigint[],
+          $5::bigint[], $6::bigint[], $7::int[]
+        ) AS t(site_id, day, verified_requests, refused_requests, policy_refusals, blocked_refusals, unique_agents)
+        ON CONFLICT (site_id, day) DO UPDATE SET
+          verified_requests = site_daily_stats.verified_requests + EXCLUDED.verified_requests,
+          refused_requests = site_daily_stats.refused_requests + EXCLUDED.refused_requests,
+          policy_refusals = site_daily_stats.policy_refusals + EXCLUDED.policy_refusals,
+          blocked_refusals = site_daily_stats.blocked_refusals + EXCLUDED.blocked_refusals,
+          unique_agents = site_daily_stats.unique_agents + EXCLUDED.unique_agents
+        """,
+        [site_ids, days, verified, refused, policy, blocked, uniques],
+        log: false
+      )
+    end
+
+    :ok
+  rescue
+    _error in @database_faults -> :ok
+  end
+
+  # Fixed SQL with bound array parameters.
+  # sobelow_skip ["SQL.Query"]
+  defp insert_daily_agents_batch([]), do: %{}
+
+  defp insert_daily_agents_batch(triples) do
+    site_ids = Enum.map(triples, fn {site_id, _day, _subj} -> Ecto.UUID.dump!(site_id) end)
+    days = Enum.map(triples, fn {_site_id, day, _subj} -> day end)
+    subjects = Enum.map(triples, fn {_site_id, _day, subj} -> subj end)
+
+    case Repo.query(
+           """
+           INSERT INTO site_daily_agents (site_id, day, subject)
+           SELECT *
+           FROM UNNEST($1::uuid[], $2::date[], $3::text[]) AS t(site_id, day, subject)
+           ON CONFLICT (site_id, day, subject) DO NOTHING
+           RETURNING site_id, day
+           """,
+           [site_ids, days, subjects],
+           log: false
+         ) do
+      {:ok, %{rows: rows}} ->
+        Enum.reduce(rows, %{}, fn [bin_site_id, day], acc ->
+          site_id = Ecto.UUID.load!(bin_site_id)
+          Map.update(acc, {site_id, day}, 1, &(&1 + 1))
+        end)
+
+      _error ->
+        %{}
+    end
+  end
+
+  @doc """
   Returns zero-filled daily UTC buckets for the last `days` days (inclusive of
   today) and aggregate window totals for `site_id`.
   """

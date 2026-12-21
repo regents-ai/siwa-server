@@ -29,6 +29,7 @@ config :siwa_server, SiwaServerWeb.Endpoint,
   server: false
 
 config :siwa_server, Oban, testing: :manual
+config :siwa_server, :telemetry_buffer_mode, :sync
 
 config :siwa_server, :siwa,
   receipt_secret: "0123456789abcdef0123456789abcdef",

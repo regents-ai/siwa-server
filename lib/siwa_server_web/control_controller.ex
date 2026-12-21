@@ -12,14 +12,14 @@ defmodule SiwaServerWeb.ControlController do
   use SiwaServerWeb, :controller
 
   alias SiwaServer.Billing.Price
-  alias SiwaServer.{Config, Customers}
+  alias SiwaServer.{Config, ControlPlane}
   alias SiwaServer.Customers.{Site, SiteFile}
 
   action_fallback SiwaServerWeb.FallbackController
 
   def account(conn, _params) do
     did = conn.assigns.did
-    %{customer: found, period: period} = Customers.account(did)
+    %{customer: found, period: period} = ControlPlane.account(did)
 
     json(conn, %{
       "code" => "account",
@@ -34,17 +34,18 @@ defmodule SiwaServerWeb.ControlController do
 
   def checkout(conn, _params) do
     with {:ok, url} <-
-           Customers.checkout(conn.assigns.did, conn.body_params, conn.assigns.stripe),
+           ControlPlane.checkout(conn.assigns.did, conn.body_params, conn.assigns.stripe),
          do: answer(conn, :ok, "billing_checkout", %{"url" => url})
   end
 
   def portal(conn, _params) do
-    with {:ok, url} <- Customers.portal(conn.assigns.did, conn.body_params, conn.assigns.stripe),
+    with {:ok, url} <-
+           ControlPlane.portal(conn.assigns.did, conn.body_params, conn.assigns.stripe),
          do: answer(conn, :ok, "billing_portal", %{"url" => url})
   end
 
   def invoices(conn, _params) do
-    with {:ok, {invoices, next}} <- Customers.invoices(conn.assigns.did, conn.query_params),
+    with {:ok, {invoices, next}} <- ControlPlane.invoices(conn.assigns.did, conn.query_params),
          do:
            answer(conn, :ok, "invoices", %{
              "invoices" => Enum.map(invoices, &invoice/1),
@@ -53,7 +54,7 @@ defmodule SiwaServerWeb.ControlController do
   end
 
   def put_cap(conn, _params) do
-    with {:ok, {updated, period}} <- Customers.set_cap(conn.assigns.did, conn.body_params),
+    with {:ok, {updated, period}} <- ControlPlane.set_cap(conn.assigns.did, conn.body_params),
          do:
            answer(conn, :ok, "cap_updated", %{
              "customer" => customer(updated),
@@ -62,7 +63,8 @@ defmodule SiwaServerWeb.ControlController do
   end
 
   def agents(conn, _params) do
-    with {:ok, {agents, summaries, next}} <- Customers.agents(conn.assigns.did, conn.query_params),
+    with {:ok, {agents, summaries, next}} <-
+           ControlPlane.agents(conn.assigns.did, conn.query_params),
          do:
            answer(conn, :ok, "agents", %{
              "agents" => Enum.map(agents, &agent(&1, Map.get(summaries, &1.subject))),
@@ -71,63 +73,63 @@ defmodule SiwaServerWeb.ControlController do
   end
 
   def create_customer(conn, _params) do
-    with {:ok, created} <- Customers.create_customer(conn.assigns.did, conn.body_params),
+    with {:ok, created} <- ControlPlane.create_customer(conn.assigns.did, conn.body_params),
          do: answer(conn, :created, "customer_created", customer(created))
   end
 
   def update_customer(conn, _params) do
-    with {:ok, updated} <- Customers.update_customer(conn.assigns.did, conn.body_params),
+    with {:ok, updated} <- ControlPlane.update_customer(conn.assigns.did, conn.body_params),
          do: answer(conn, :ok, "customer_updated", customer(updated))
   end
 
   def sites(conn, _params) do
-    with {:ok, sites} <- Customers.list_sites(conn.assigns.did),
+    with {:ok, sites} <- ControlPlane.list_sites(conn.assigns.did),
          do: answer(conn, :ok, "sites", %{"sites" => Enum.map(sites, &site/1)})
   end
 
   def site(conn, %{"id" => id}) do
-    with {:ok, found} <- Customers.get_site(conn.assigns.did, id),
+    with {:ok, found} <- ControlPlane.get_site(conn.assigns.did, id),
          do: answer(conn, :ok, "site", site(found))
   end
 
   def create_site(conn, _params) do
-    with {:ok, created} <- Customers.create_site(conn.assigns.did, conn.body_params),
+    with {:ok, created} <- ControlPlane.create_site(conn.assigns.did, conn.body_params),
          do: answer(conn, :created, "site_created", site(created))
   end
 
   def update_site(conn, %{"id" => id}) do
-    with {:ok, updated} <- Customers.update_site(conn.assigns.did, id, conn.body_params),
+    with {:ok, updated} <- ControlPlane.update_site(conn.assigns.did, id, conn.body_params),
          do: answer(conn, :ok, "site_updated", site(updated))
   end
 
   def archive_site(conn, %{"id" => id}) do
-    with {:ok, archived} <- Customers.archive_site(conn.assigns.did, id),
+    with {:ok, archived} <- ControlPlane.archive_site(conn.assigns.did, id),
          do: answer(conn, :ok, "site_archived", site(archived))
   end
 
   def check_site_proof(conn, %{"id" => id}) do
-    with {:ok, checked} <- Customers.check_site_proof(conn.assigns.did, id),
+    with {:ok, checked} <- ControlPlane.check_site_proof(conn.assigns.did, id),
          do: answer(conn, :ok, "site_proof_checked", site(checked))
   end
 
   def keys(conn, %{"id" => id}) do
-    with {:ok, keys} <- Customers.list_keys(conn.assigns.did, id),
+    with {:ok, keys} <- ControlPlane.list_keys(conn.assigns.did, id),
          do: answer(conn, :ok, "site_keys", %{"keys" => Enum.map(keys, &key/1)})
   end
 
   # The only answer that ever holds a key.
   def create_key(conn, %{"id" => id}) do
-    with {:ok, {secret, created}} <- Customers.create_key(conn.assigns.did, id),
+    with {:ok, {secret, created}} <- ControlPlane.create_key(conn.assigns.did, id),
          do: answer(conn, :created, "site_key_created", Map.put(key(created), "key", secret))
   end
 
   def revoke_key(conn, %{"id" => id, "key_id" => key_id}) do
-    with {:ok, revoked} <- Customers.revoke_key(conn.assigns.did, id, key_id),
+    with {:ok, revoked} <- ControlPlane.revoke_key(conn.assigns.did, id, key_id),
          do: answer(conn, :ok, "site_key_revoked", key(revoked))
   end
 
   def blocked_agents(conn, %{"id" => id}) do
-    with {:ok, blocked} <- Customers.list_blocked_agents(conn.assigns.did, id),
+    with {:ok, blocked} <- ControlPlane.list_blocked_agents(conn.assigns.did, id),
          do:
            answer(conn, :ok, "site_blocked_agents", %{
              "blockedAgents" => Enum.map(blocked, &blocked_agent/1)
@@ -135,17 +137,18 @@ defmodule SiwaServerWeb.ControlController do
   end
 
   def block_agent(conn, %{"id" => id}) do
-    with {:ok, blocked} <- Customers.block_agent(conn.assigns.did, id, conn.body_params),
+    with {:ok, blocked} <- ControlPlane.block_agent(conn.assigns.did, id, conn.body_params),
          do: answer(conn, :created, "site_agent_blocked", blocked_agent(blocked))
   end
 
   def unblock_agent(conn, %{"id" => id, "block_id" => block_id}) do
-    with {:ok, removed} <- Customers.unblock_agent(conn.assigns.did, id, block_id),
+    with {:ok, removed} <- ControlPlane.unblock_agent(conn.assigns.did, id, block_id),
          do: answer(conn, :ok, "site_agent_unblocked", blocked_agent(removed))
   end
 
   def site_events(conn, %{"id" => id}) do
-    with {:ok, events} <- Customers.list_site_events(conn.assigns.did, id, conn.query_params),
+    with {:ok, events} <-
+           ControlPlane.list_site_events(conn.assigns.did, id, conn.query_params),
          do:
            answer(conn, :ok, "site_events", %{
              "events" => Enum.map(events, &site_event/1)
@@ -153,7 +156,8 @@ defmodule SiwaServerWeb.ControlController do
   end
 
   def site_agents(conn, %{"id" => id}) do
-    with {:ok, agents} <- Customers.list_site_agents(conn.assigns.did, id, conn.query_params),
+    with {:ok, agents} <-
+           ControlPlane.list_site_agents(conn.assigns.did, id, conn.query_params),
          do:
            answer(conn, :ok, "site_agents", %{
              "agents" => Enum.map(agents, &site_agent/1)
@@ -161,7 +165,7 @@ defmodule SiwaServerWeb.ControlController do
   end
 
   def site_stats(conn, %{"id" => id}) do
-    with {:ok, stats} <- Customers.site_stats(conn.assigns.did, id, conn.query_params),
+    with {:ok, stats} <- ControlPlane.site_stats(conn.assigns.did, id, conn.query_params),
          do: answer(conn, :ok, "site_stats", stats)
   end
 

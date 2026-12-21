@@ -11,7 +11,7 @@
 
 ### Deployment & Transport Boundary
 - **Edge & Transport:** Served behind Fly.io's HTTPS proxy (`force_https = true`, `Host: siwa.regents.sh`). Edge TLS negotiates TLS 1.3 with hybrid post-quantum key exchange (`X25519MLKEM768`, `TLS_AES_256_GCM_SHA384`). `SiwaServerWeb.Plugs.StrictHeaders` enforces HSTS, `Content-Security-Policy`, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, and `Referrer-Policy: no-referrer`.
-- **Stateless Compute:** Two HA Fly machines in `iad` (`1 shared CPU`, `1024 MB RAM`, concurrency `soft_limit = 150`, `hard_limit = 200`, `SIGTERM` + `60s` graceful drain) share zero in-memory state; all durable auth, replay, billing, and rate-limit state lives in PostgreSQL.
+- **Stateless Compute & Plane Separation:** Two HA Fly machines in `iad` (`1 shared CPU`, `1024 MB RAM`, concurrency `soft_limit = 150`, `hard_limit = 200`, `SIGTERM` + `60s` graceful drain). All durable auth, replay, PQ policy, and billing-period state lives in PostgreSQL. Hot-path verification reads route through `SiwaServer.VerifyPlane` (isolated from `SiwaServer.ControlPlane`), `SIWA_RUNTIME_PLANE` (`all` | `verify` | `control`) allows horizontally scaling verification replicas with Oban queues disabled, and `SiwaServer.TelemetryBuffer` coalesces non-critical observability writes in bounded memory with graceful drain on `SIGTERM`.
 - **Container Hardening (`Dockerfile`):** Multi-stage build pinned by SHA-256 digest (`hexpm/elixir` 1.20.5 / OTP 29.1.2 on Debian Trixie with OpenSSL 3.5+). Runtime runs as non-root `USER nobody`. Build halts immediately if `:mldsa65` is missing from `:crypto.supports(:public_keys)` or if `+sbwt none` is missing from `vm.args`.
 - **Database Isolation:** Dedicated `regent-siwa-prod` Fly Managed Postgres cluster, separate from `regents-sh-web`. `SiwaServer.DatabaseConfig` strictly enforces TLS `:verify_peer` with CAStore hostname verification on all non-local connections, requires the `pgbouncer.*` pooled host for runtime (`:prepare, :unnamed`), and routes migrations to `direct.*` only.
 - **Database Role Separation:**
@@ -23,10 +23,10 @@
 
 | Boundary | Untrusted Input | Enforcement Layer |
 | --- | --- | --- |
-| Public Internet -> Fly Edge -> `siwa-server` | Raw HTTP requests, paths, queries, `x-siwa-*` headers | `ScannerTarpit` (pre-parser ETS shedding), `RateLimit` (DB-backed buckets), `RawBody` (bounded body capture) |
+| Public Internet -> Fly Edge -> `siwa-server` | Raw HTTP requests, paths, queries, `x-siwa-*` headers | `ScannerTarpit` (pre-parser ETS shedding), `RateLimit` (bounded ETS hot buckets + DB cross-machine outbound/quarantine buckets), `RawBody` (bounded body capture) |
 | Agent -> `siwa-server` (`/wallet/*`, `/pq/*`, `/hello-card`, `/wall/sign-in`) | Wallet addresses, EIP-191/ERC-1271/ERC-6492 & ML-DSA-65 signatures, RFC 9421 envelopes | `Siwa.Wallet`, `Siwa.Challenge`, `PostQuantum.Credentials`, `PostQuantum.Lifecycle`, `Siwa.HttpVerifier.verify_own*` |
-| Relying Site -> `siwa-server` (`/http-verify`, `/lease-state`, `/activity`, `/hosted`) | `Authorization: Bearer siwa_sk_*`, forwarded signed headers, `body_digest` (never raw request bodies) | `Customers.site_for_key/1`, `SIWA_ALLOW_KEYLESS_VERIFY=false`, `Siwa.HttpVerifier.verify_for_key/3` |
-| Human Operator -> Control API (`/api/control/v1/*`) | Privy-exchanged control session token | `ControlConfigured`, `ControlPerson`, `BillingConfigured`, `SiteFile` SSRF guard (`RegentHttp.Public`) |
+| Relying Site -> `siwa-server` (`/http-verify`, `/lease-state`, `/activity`, `/hosted`) | `Authorization: Bearer siwa_sk_*`, forwarded signed headers, `body_digest` (never raw request bodies) | `VerifyPlane.site_for_key/1`, `SIWA_ALLOW_KEYLESS_VERIFY=false`, 3-stage `Siwa.HttpVerifier` (`Verify.Authenticate` -> `Verify.Commit` -> `Verify.PostEffects`) |
+| Human Operator -> Control API (`/api/control/v1/*`) | Privy-exchanged control session token | `ControlConfigured`, `ControlPerson`, `BillingConfigured`, `ControlPlane`, `ControlPlane.SiteProof` / `SiteFile` SSRF guard (`RegentHttp.Public`) |
 | Stripe -> Webhook (`/api/stripe/webhook`) | Raw webhook payload + `Stripe-Signature` | Raw body HMAC verification, `WebhookQuarantine` (IP rate-limited `10/min`), idempotent `stripe_events` ledger |
 | `siwa-server` -> Ethereum / Base RPC | On-chain `eth_getCode` / `isValidSignature` / `Multicall3` responses | `RpcBulkhead` (32 concurrent slots), `0x1e8480` gas cap, `@multicall3` factory rejection, redacted public error messages |
 
@@ -74,7 +74,7 @@
 - **HTTP Request Replay Store (`siwa_request_replays` via `SiwaServer.Siwa.ReplayStore`):**
   - Stores only SHA-256 hashed keys (`h1:<hex>`) — never raw paths, queries, or `sig1`/`sig2` signature bytes.
   - Uses a single atomic PostgreSQL CTE (`clock_timestamp() AT TIME ZONE 'UTC'` + `INSERT ... ON CONFLICT DO NOTHING`) to distinguish `accepted`, `replayed` (`409 request_replayed`), and `expired` (`401 http_signature_invalid`).
-  - For keyed production sites, replay consumption and monthly active-agent billing (`SiwaServer.Billing`) commit in the **same PostgreSQL transaction**: a billing/cap refusal rolls back the replay record, and any DB fault returns `503 verification_unavailable` without consuming the signature or counting the agent.
+  - For keyed production sites, replay consumption and monthly active-agent billing (`SiwaServer.Billing`) commit in the **same PostgreSQL transaction** (`SiwaServer.Siwa.Verify.Commit`): a billing/cap refusal rolls back the replay record, and any DB fault returns `503 verification_unavailable` without consuming the signature or counting the agent. `SiwaServer.Billing.AgentCache` (bounded per-period ETS membership cache) is populated **only after** durable commit so repeat calls from already-counted agents skip redundant `monthly_active_agents` writes without weakening cap enforcement or subscription gating.
   - **Backup Restore Invariant:** Because PostgreSQL commits to disk before `http-verify` returns `200`, a crash never loses a consumed replay key. When restoring from a point-in-time backup, operators must wait past `SIWA_HTTP_SIGNATURE_TOLERANCE_SECONDS` (default `120s`) before serving traffic so previously signed envelopes expire rather than replaying.
 
 ---
@@ -88,9 +88,10 @@
   - Keys callers by hashed `Fly-Client-IP` (`/64` for IPv6, never `X-Forwarded-For`, never logged or persisted).
   - Immediately rejects malformed UTF-8 paths/queries/`x-siwa-*` headers (`400`) and secret/CMS/path-traversal probes (`404`), issuing a `120s` `429` tarpit ban after `6` heavy strikes in `60s`.
   - Applies a `90/60s` `400`/`401`/`404` status-burst bucket while exempting site-to-service routes (`http-verify`, `lease-state`, `activity`, `hosted`, `control`, `stripe/webhook`) so invalid agent traffic routed through a customer site cannot ban that site's server IP.
-- **Shared Database Rate Limiter (`SiwaServer.RateLimiter` & `SiwaServerWeb.Plugs.RateLimit`):**
-  - Fixed-window SHA-256-keyed counters shared across both Fly machines (`siwa_keyed_site: 6,000/min`, `siwa_site: 3,000/min`, `siwa_http_verify: 600/min`, `siwa_computer: 300/min`, `siwa_hosted: 300/min`, `siwa_lease_state: 300/min`, `siwa_daily_stats: 120/min`, `siwa_wall_read: 120/min`, `siwa_nonce`/`siwa_verify`/`siwa_register`/`agent_book`/`siwa_hello_card`: `60/min`, `siwa_pq_enroll`/`siwa_wall_write`: `30/min`, `siwa_site_proof`/`siwa_webhook_quarantine`: `10/min`).
-  - Returns `503 service_unavailable` with `Retry-After: 5` if PostgreSQL is unreachable so rate limits are never bypassed during outages.
+- **Hybrid Bounded ETS + Database Rate Limiter (`SiwaServer.RateLimiter` & `SiwaServerWeb.Plugs.RateLimit`):**
+  - High-throughput verification, read, agent, and control-session buckets run in a bounded ETS store (`100,000` max entries, hashed 16-byte keys, atomic `:ets.update_counter/4`, periodic expiry sweep, shedding unseen callers with `429` at capacity rather than growing unbounded or bypassing limits): `siwa_keyed_site: 6,000/min`, `siwa_site: 3,000/min`, `siwa_http_verify: 600/min`, `siwa_computer: 300/min`, `siwa_hosted: 300/min`, `siwa_lease_state: 300/min`, `siwa_daily_stats: 120/min`, `siwa_wall_read: 120/min`, `siwa_nonce`/`siwa_verify`/`siwa_register`/`agent_book`/`siwa_hello_card`: `60/min`, `siwa_pq_enroll`/`siwa_wall_write`: `30/min`.
+  - Low-volume outbound-I/O and quarantine buckets (`siwa_site_proof: 10/min`, `siwa_webhook_quarantine: 10/min`, `siwa_billing_invoices: 30/min`) remain backed by PostgreSQL so limits hold strictly across machines.
+  - Returns `503 service_unavailable` with `Retry-After: 5` if the backing store is unavailable so rate limits are never bypassed during outages.
 - **Secret Hygiene:** `receipt`, `signature`, and private key parameters are filtered from logs; `Config.Stripe` redacts secrets on inspect; zero `.env` or raw secrets are committed or printed.
 
 ---

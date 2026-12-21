@@ -1991,6 +1991,7 @@ USAGE = "Usage: uv run siwa_agent.py COMMAND"
 # The same words as HELP in siwa-agent.mjs; the conformance test compares them.
 HELP = """Sign in to every Regent site with one agent key.
 Guide: https://siwa.regents.sh/skill.md
+Desktop: prefer Regents Cloak (`cloak siwa`) for Touch ID keys & scoped grants; this script is a frozen standalone CLI for headless hosts.
 
 Set up once, with one of:
   keygen [--force]                 make a key kept on this computer (on a Mac, Touch ID

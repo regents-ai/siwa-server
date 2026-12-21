@@ -59,6 +59,67 @@ defmodule SiwaServer.Siwa.ActivityStore do
   end
 
   @doc """
+  Flushes a coalesced batch of `{wallet_address, audience, day}` activity rows
+  in one asynchronous-commit PostgreSQL statement (`synchronous_commit = off`),
+  updating both `siwa_seen_wallets` and `siwa_agent_daily_activity`.
+  """
+  # Fixed SQL with bound array parameters.
+  # sobelow_skip ["SQL.Query"]
+  @spec record_batch([map()]) :: :ok | {:error, term()}
+  def record_batch([]), do: :ok
+
+  def record_batch(entries) when is_list(entries) do
+    wallets = Enum.map(entries, & &1.wallet_address)
+    audiences = Enum.map(entries, & &1.audience)
+    days = Enum.map(entries, & &1.day)
+    accepted = Enum.map(entries, & &1.accepted)
+    leases = Enum.map(entries, & &1.leases)
+    first_ats = Enum.map(entries, & &1.first_seen_at)
+    last_ats = Enum.map(entries, & &1.last_seen_at)
+
+    case Repo.query(
+           """
+           WITH commit_mode AS (
+             SELECT set_config('synchronous_commit', 'off', true)
+           ), batch AS (
+             SELECT *
+             FROM UNNEST(
+               $1::text[],
+               $2::text[],
+               $3::date[],
+               $4::bigint[],
+               $5::bigint[],
+               $6::timestamp[],
+               $7::timestamp[]
+             ) AS t(wallet_address, audience, day, accepted, leases, first_seen_at, last_seen_at)
+             CROSS JOIN commit_mode
+           ), remember_wallets AS (
+             INSERT INTO siwa_seen_wallets (wallet_address, first_seen_day)
+             SELECT wallet_address, MIN(day)
+             FROM batch
+             GROUP BY wallet_address
+             ON CONFLICT (wallet_address) DO UPDATE
+             SET first_seen_day = LEAST(siwa_seen_wallets.first_seen_day, EXCLUDED.first_seen_day)
+           )
+           INSERT INTO siwa_agent_daily_activity
+             (wallet_address, audience, day, accepted, leases, first_seen_at, last_seen_at)
+           SELECT wallet_address, audience, day, accepted, leases, first_seen_at, last_seen_at
+           FROM batch
+           ON CONFLICT (wallet_address, audience, day) DO UPDATE
+           SET accepted = siwa_agent_daily_activity.accepted + EXCLUDED.accepted,
+               leases = siwa_agent_daily_activity.leases + EXCLUDED.leases,
+               first_seen_at = LEAST(siwa_agent_daily_activity.first_seen_at, EXCLUDED.first_seen_at),
+               last_seen_at = GREATEST(siwa_agent_daily_activity.last_seen_at, EXCLUDED.last_seen_at)
+           """,
+           [wallets, audiences, days, accepted, leases, first_ats, last_ats],
+           log: false
+         ) do
+      {:ok, _result} -> :ok
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  @doc """
   The wallet's lines at the configured Regent sites whose last verified request
   was at or after `since`, newest day first. At most 30 days for each site, so
   they are read in one answer. A customer's site is never in it: which agents

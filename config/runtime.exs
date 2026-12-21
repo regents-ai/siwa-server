@@ -142,6 +142,10 @@ config :siwa_server, :siwa_cleanup,
   batch_size:
     env_integer.("SIWA_CLEANUP_BATCH_SIZE", Keyword.fetch!(current_siwa_cleanup, :batch_size))
 
+config :siwa_server,
+       :runtime_plane,
+       SiwaServer.Config.runtime_plane!(env_value.("SIWA_RUNTIME_PLANE", nil))
+
 # Both are public values: the Privy app id and its ES256 verification key, one PEM block.
 # Production starts without them; the control API then refuses every request.
 config :siwa_server, :privy,

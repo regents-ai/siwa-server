@@ -2,6 +2,8 @@ defmodule SiwaServerWeb.Telemetry do
   use Supervisor
   import Telemetry.Metrics
 
+  alias SiwaServer.Billing.AgentCache
+  alias SiwaServer.RateLimiter
   alias SiwaServerWeb.Plugs.ScannerTarpit
 
   @request_duration_buckets [0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0]
@@ -182,10 +184,30 @@ defmodule SiwaServerWeb.Telemetry do
         measurement: :port_count,
         description: "The current number of open ports"
       ),
+      sum("siwa_server.telemetry_buffer.flushed.items.total",
+        event_name: [:siwa_server, :telemetry_buffer, :flushed],
+        measurement: :items,
+        description: "Total telemetry items coalesced and flushed to PostgreSQL"
+      ),
+      sum("siwa_server.telemetry_buffer.dropped.total",
+        event_name: [:siwa_server, :telemetry_buffer, :dropped],
+        measurement: :count,
+        description: "Telemetry items shed because TelemetryBuffer reached its safety cap"
+      ),
       last_value("siwa_server.scanner_tarpit.entries",
         event_name: [:siwa_server, :vm, :system_counts],
         measurement: :scanner_tarpit_entries,
         description: "Current number of ETS entries tracked by the edge scanner tarpit"
+      ),
+      last_value("siwa_server.rate_limiter.entries",
+        event_name: [:siwa_server, :vm, :system_counts],
+        measurement: :rate_limiter_entries,
+        description: "Current number of ETS entries tracked by the hot-path rate limiter"
+      ),
+      last_value("siwa_server.billing.agent_cache.entries",
+        event_name: [:siwa_server, :vm, :system_counts],
+        measurement: :billing_agent_cache_entries,
+        description: "Current number of per-period active agents cached in ETS"
       ),
       last_value("siwa_server.vm.system.process_count",
         event_name: [:siwa_server, :vm, :system_counts],
@@ -203,7 +225,9 @@ defmodule SiwaServerWeb.Telemetry do
         ets_count: :erlang.system_info(:ets_count),
         port_count: :erlang.system_info(:port_count),
         process_count: :erlang.system_info(:process_count),
-        scanner_tarpit_entries: ScannerTarpit.size()
+        scanner_tarpit_entries: ScannerTarpit.size(),
+        rate_limiter_entries: RateLimiter.size(),
+        billing_agent_cache_entries: AgentCache.size()
       },
       %{}
     )

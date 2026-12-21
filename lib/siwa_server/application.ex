@@ -16,8 +16,12 @@ defmodule SiwaServer.Application do
       [
         SiwaServerWeb.Telemetry,
         SiwaServerWeb.Plugs.ScannerTarpit,
+        SiwaServer.RateLimiter,
+        SiwaServer.Billing.AgentCache,
         SiwaServer.Repo,
-        {Oban, Application.fetch_env!(:siwa_server, Oban)},
+        # Started after Repo so SIGTERM drains buffered telemetry before DB pool stops.
+        SiwaServer.TelemetryBuffer,
+        {Oban, oban_config()},
         {Finch,
          name: SiwaServer.Finch,
          pools: %{
@@ -38,6 +42,15 @@ defmodule SiwaServer.Application do
 
     opts = [strategy: :one_for_one, name: SiwaServer.Supervisor]
     Supervisor.start_link(children, opts)
+  end
+
+  defp oban_config do
+    base = Application.fetch_env!(:siwa_server, Oban)
+
+    case SiwaServer.Config.runtime_plane() do
+      :verify -> Keyword.merge(base, queues: false, plugins: false)
+      _all_or_control -> base
+    end
   end
 
   # Tell Phoenix to update the endpoint configuration

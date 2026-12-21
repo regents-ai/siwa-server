@@ -67,6 +67,8 @@ config :siwa_server, SiwaServerWeb.Telemetry, prometheus_reporter: :siwa_server_
 # Rate limits key on the direct peer. Production turns on Fly's client header.
 config :siwa_server, :behind_fly_proxy, false
 config :siwa_server, :scanner_tarpit_enabled, false
+config :siwa_server, :runtime_plane, :all
+config :siwa_server, :telemetry_buffer_mode, :buffered
 
 # Metrics have a listener of their own (SiwaServerWeb.Metrics), on loopback locally.
 config :siwa_server, :metrics_listener, ip: {127, 0, 0, 1}, port: 0
