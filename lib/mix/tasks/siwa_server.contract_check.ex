@@ -71,7 +71,7 @@ defmodule Mix.Tasks.SiwaServer.ContractCheck do
     {"POST", "/api/control/v1/sites"} => MapSet.new(~w(201 400 401 404 413 415 422 503)),
     {"GET", "/api/control/v1/sites/{id}"} => MapSet.new(~w(200 401 404 503)),
     {"PATCH", "/api/control/v1/sites/{id}"} => MapSet.new(~w(200 400 401 404 413 415 422 503)),
-    {"DELETE", "/api/control/v1/sites/{id}"} => MapSet.new(~w(200 401 404 503)),
+    {"DELETE", "/api/control/v1/sites/{id}"} => MapSet.new(~w(200 401 404 409 503)),
     {"POST", "/api/control/v1/sites/{id}/proof"} => MapSet.new(~w(200 401 404 409 429 503)),
     {"GET", "/api/control/v1/sites/{id}/keys"} => MapSet.new(~w(200 401 404 503)),
     {"POST", "/api/control/v1/sites/{id}/keys"} => MapSet.new(~w(201 401 404 409 503)),

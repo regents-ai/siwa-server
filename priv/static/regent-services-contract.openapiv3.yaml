@@ -2239,6 +2239,12 @@ paths:
           $ref: "#/components/responses/ControlTokenInvalid"
         "404":
           $ref: "#/components/responses/ControlNotFound"
+        "409":
+          description: The site belongs to an internal customer and cannot be archived (site_protected)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
         "503":
           $ref: "#/components/responses/ControlNotConfigured"
   /api/control/v1/sites/{id}/proof:

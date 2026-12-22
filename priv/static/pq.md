@@ -60,7 +60,7 @@ Structured Fields:
 - **Signature-Input (`x-siwa-signature-input`):**
   - In `hybrid_both`: carries both `sig1=(...)` (classical `evm-eip191`) and `sig2=(...)` (`mldsa65`).
   - In `pq_only`: carries `sig2=(...)` (`mldsa65`).
-  - Both labels MUST satisfy `expires - created <= SIWA_HTTP_SIGNATURE_TOLERANCE_SECONDS` (default 120s).
+  - Both labels MUST satisfy `expires - created <= SIWA_HTTP_SIGNATURE_TOLERANCE_SECONDS` (default 300s).
   - Parameters after `label=(...)` (`created`, `expires`, `keyid`, `alg`, `nonce`) are parsed **order-independently** per RFC 9421.
 - **Signature (`x-siwa-signature`):**
   - `sig1=:<base64(65B_ecc_sig)>:, sig2=:<base64(3309B_mldsa65_sig)>:`
@@ -82,11 +82,11 @@ For any subject with one or more non-revoked rows in `agent_credentials`:
 - `high_water_policy = max(c.policy for c in active_credentials)`
 - `high_water_alg_versions[alg] = max(c.alg_version for c in active_credentials)`
 - Any request presenting `ecc_only` (missing `sig2` or `x-siwa-pq-key-id`) for a `hybrid_both`
-  or `pq_only` subject is refused fail-closed with **`401 algorithm_downgrade_refused`**.
+  or `pq_only` subject is refused immediately with **`401 algorithm_downgrade_refused`**.
 - Any request presenting an unknown or revoked `x-siwa-pq-key-id` is refused with
   **`401 pq_signature_invalid`**.
 - Algorithm deprecation (`deprecated_after`) emits response warnings while still accepting;
-  retirement (`retired_after`) fails closed.
+  retirement (`retired_after`) refuses verification.
 
 ---
 
@@ -156,7 +156,7 @@ check status before retrying.
 | --- | --- | --- |
 | SIWA v2 agent (EOA secp256k1) → v2 or v3 site | Verified under `effectivePolicy: "ecc_only"`. | Live production-tested |
 | SIWA v3 agent (`hybrid_both`, EOA + ML-DSA-65) → site forwarding `x-siwa-pq-key-id` | Verified under `effectivePolicy: "hybrid_both"`. | Live production-tested |
-| SIWA v3 agent (`hybrid_both`) → legacy site omitting `x-siwa-pq-key-id` | Refused fail-closed (`401 pq_signature_invalid` / `algorithm_downgrade_refused`); update site helper to forward `x-siwa-pq-key-id`. | Live enforced |
+| SIWA v3 agent (`hybrid_both`) → legacy site omitting `x-siwa-pq-key-id` | Refused (`401 pq_signature_invalid` / `algorithm_downgrade_refused`); update site helper to forward `x-siwa-pq-key-id`. | Live enforced |
 | SIWA v3 agent (`pq_only`) → site forwarding `x-siwa-pq-key-id` | Verified under `effectivePolicy: "pq_only"`, `verificationMethod: "mldsa65"`. | Live supported |
 | Smart-wallet agent (ERC-1271 / ERC-6492) | Verifier supported via chain RPC; not yet live-client tested end-to-end. | Verifier-implemented |
 

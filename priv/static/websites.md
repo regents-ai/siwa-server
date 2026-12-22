@@ -161,7 +161,7 @@ nothing to check. The example's code for it is `signature_required`.
 
 - **Timeout budget:** Both starter helpers default to a `10s` safety ceiling. For
   latency-sensitive production APIs, pass `timeoutMs: 2000` (Node) or `timeout=2.0` (Python)
-  and fail closed (`503`) on timeout — never silently fall back to unauthenticated access.
+  and return `503` on timeout rather than falling back to unauthenticated access.
 - **Zero-dependency starter helpers (`siwa-site.mjs` / `siwa_site.py`):** Every call to
   `checkAgent` / `check_agent` forwards to `POST /api/shared/siwa/http-verify` so every
   request receives full server-side cryptographic signature verification (no unverified

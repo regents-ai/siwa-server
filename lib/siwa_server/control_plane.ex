@@ -267,10 +267,16 @@ defmodule SiwaServer.ControlPlane do
   @spec archive_site(did(), String.t()) :: {:ok, Site.t()} | refusal()
   def archive_site(did, id) do
     with {:ok, customer} <- fetch_customer(did),
-         {:ok, site} <- fetch_site(customer, id) do
+         {:ok, site} <- fetch_site(customer, id),
+         :ok <- ensure_archivable(customer) do
       site |> Ecto.Changeset.change(archived_at: DateTime.utc_now(:second)) |> Repo.update()
     end
   end
+
+  defp ensure_archivable(%Customer{kind: :internal}),
+    do: {:error, {409, "site_protected", "internal customer sites cannot be archived"}}
+
+  defp ensure_archivable(%Customer{}), do: :ok
 
   @doc "Lists a site's keys, revoked ones included, newest first."
   @spec list_keys(did(), String.t()) :: {:ok, [SiteCredential.t()]} | refusal()

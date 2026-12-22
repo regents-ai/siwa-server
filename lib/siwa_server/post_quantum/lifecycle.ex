@@ -553,7 +553,7 @@ defmodule SiwaServer.PostQuantum.Lifecycle do
         :ok
 
       {:ok, %{rows: _}} ->
-        {:error, {401, "pq_challenge_expired", "challenge expired or already consumed"}}
+        {:error, {401, "pq_challenge_expired", "rotation challenge expired or already consumed"}}
 
       {:error, _} ->
         unavailable()
@@ -688,7 +688,7 @@ defmodule SiwaServer.PostQuantum.Lifecycle do
   defp ensure_challenge_current(challenge, message) do
     cond do
       DateTime.compare(challenge.expiration_time, DateTime.utc_now()) != :gt ->
-        {:error, {401, "pq_challenge_expired", "challenge expired"}}
+        {:error, {401, "pq_challenge_expired", "rotation challenge expired"}}
 
       message != challenge.canonical_message ->
         {:error, {401, "message_invalid", "sign the exact current server-issued message"}}

@@ -91,7 +91,9 @@ defmodule SiwaServer.Siwa.Verify.PostEffects do
     claims = verified.claims
     effective_policy = Map.get(verified, :effective_policy, :ecc_only)
     site_id = if match?(%Site{}, site), do: site.id, else: site
-    lease_expires_at = lease_expires_at(request, verified, counted, site_id)
+    now_ms = System.system_time(:millisecond)
+    iat_s = div(now_ms, 1_000)
+    lease_expires_at = lease_expires_at(request, verified, counted, site_id, now_ms)
     policy_version = safe_policy_version(lease_expires_at, site)
 
     pq_public_key_b64 =
@@ -102,6 +104,7 @@ defmodule SiwaServer.Siwa.Verify.PostEffects do
 
     lease_tokens =
       signed_lease_tokens(lease_expires_at, %{
+        iat_s: iat_s,
         request: request,
         claims: claims,
         verified: verified,
@@ -234,31 +237,35 @@ defmodule SiwaServer.Siwa.Verify.PostEffects do
          %{lease: true, method: method},
          %{verification_method: :eoa_recovery, effective_policy: :ecc_only} = verified,
          counted,
-         _site_id
+         _site_id,
+         now_ms
        )
        when is_binary(method) do
-    if read_method?(method), do: compute_lease_expiry(verified, counted), else: nil
+    if read_method?(method), do: compute_lease_expiry(verified, counted, now_ms), else: nil
   end
 
-  defp lease_expires_at(%{lease: true, method: method}, verified, counted, site_id)
+  defp lease_expires_at(%{lease: true, method: method}, verified, counted, site_id, now_ms)
        when is_binary(method) and is_binary(site_id) do
     if read_method?(method) and Config.card_keys() != [],
-      do: compute_lease_expiry(verified, counted),
+      do: compute_lease_expiry(verified, counted, now_ms),
       else: nil
   end
 
-  defp lease_expires_at(_request, _verified, _counted, _site_id), do: nil
+  defp lease_expires_at(_request, _verified, _counted, _site_id, _now_ms), do: nil
 
   defp read_method?(method), do: String.upcase(method) in ["GET", "HEAD"]
 
-  defp compute_lease_expiry(verified, counted) do
-    lease_ends = System.system_time(:millisecond) + Config.lease_seconds() * 1_000
-    Enum.min([lease_ends, verified.claims["exp"] | period_end(counted)])
+  defp compute_lease_expiry(verified, counted, now_ms) do
+    lease_ends = now_ms + Config.lease_seconds() * 1_000
+    expires_at = Enum.min([lease_ends, verified.claims["exp"] | period_end(counted)])
+
+    if div(expires_at, 1_000) > div(now_ms, 1_000), do: expires_at, else: nil
   end
 
   defp signed_lease_tokens(nil, _ctx), do: %{}
 
   defp signed_lease_tokens(lease_expires_at, %{
+         iat_s: iat_s,
          request: request,
          claims: claims,
          verified: verified,
@@ -268,32 +275,35 @@ defmodule SiwaServer.Siwa.Verify.PostEffects do
          pq_public_key_b64: pq_public_key_b64,
          policy_version: policy_version
        }) do
-    now_s = System.system_time(:second)
     exp_s = div(lease_expires_at, 1_000)
 
-    ReadLease.sign(
-      %{
-        "iss" => SiwaServerWeb.Endpoint.url(),
-        "siteId" => site_id,
-        "aud" => audience,
-        "authority" => request.authority,
-        "sub" => Authenticate.subject(claims),
-        "walletAddress" => claims["sub"],
-        "keyId" => claims["key_id"],
-        "chainId" => claims["chain_id"],
-        "receiptJti" => claims["jti"],
-        "effectivePolicy" => Atom.to_string(Map.get(verified, :effective_policy, :ecc_only)),
-        "pqKeyId" => Map.get(verified, :pq_key_id),
-        "pqPublicKey" => pq_public_key_b64,
-        "policyVersion" => policy_version,
-        "hasAgentBook" => not is_nil(metadata.book),
-        "hasErc8004" => not is_nil(metadata.registration),
-        "iat" => now_s,
-        "exp" => exp_s
-      }
-      |> Enum.reject(fn {_k, v} -> is_nil(v) end)
-      |> Map.new()
-    )
+    if exp_s <= iat_s do
+      %{}
+    else
+      ReadLease.sign(
+        %{
+          "iss" => SiwaServerWeb.Endpoint.url(),
+          "siteId" => site_id,
+          "aud" => audience,
+          "authority" => request.authority,
+          "sub" => Authenticate.subject(claims),
+          "walletAddress" => claims["sub"],
+          "keyId" => claims["key_id"],
+          "chainId" => claims["chain_id"],
+          "receiptJti" => claims["jti"],
+          "effectivePolicy" => Atom.to_string(Map.get(verified, :effective_policy, :ecc_only)),
+          "pqKeyId" => Map.get(verified, :pq_key_id),
+          "pqPublicKey" => pq_public_key_b64,
+          "policyVersion" => policy_version,
+          "hasAgentBook" => not is_nil(metadata.book),
+          "hasErc8004" => not is_nil(metadata.registration),
+          "iat" => iat_s,
+          "exp" => exp_s
+        }
+        |> Enum.reject(fn {_k, v} -> is_nil(v) end)
+        |> Map.new()
+      )
+    end
   end
 
   defp period_end(%{period: period}), do: [DateTime.to_unix(period.ends_at, :millisecond)]

@@ -191,8 +191,18 @@ defmodule SiwaServerWeb.Help do
     ]
   end
 
-  defp steps(code, _context) when code in ~w(pq_challenge_not_found pq_challenge_expired) do
+  defp steps(code, %{path: ["api", "shared", "siwa", "pq", "rotate"]})
+       when code in ~w(pq_challenge_not_found pq_challenge_expired) do
+    "Post-quantum rotation challenges work once and last five minutes. Run `pq-rotate` again."
+  end
+
+  defp steps(code, %{path: ["api", "shared", "siwa", "pq", "enroll"]})
+       when code in ~w(pq_challenge_not_found pq_challenge_expired) do
     "Post-quantum enrollment challenges work once and last five minutes. Run `pq-enroll` again."
+  end
+
+  defp steps(code, _context) when code in ~w(pq_challenge_not_found pq_challenge_expired) do
+    "Post-quantum challenges work once and last five minutes. Run `pq-enroll` (for initial enrollment) or `pq-rotate` (for key rotation) again."
   end
 
   defp steps("request_replayed", _context) do
@@ -381,6 +391,9 @@ defmodule SiwaServerWeb.Help do
 
   defp steps("site_key_limit", _context),
     do: "A site keeps at most five keys that are not revoked. Revoke one it no longer uses first."
+
+  defp steps("site_protected", _context),
+    do: "Internal customer sites are protected and cannot be archived through the control API."
 
   defp steps("site_proof_not_needed", _context),
     do: "A sandbox site's local origins need no proof: agents can sign in for it as it is."

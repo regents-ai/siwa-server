@@ -76,7 +76,7 @@ one is present. Hosted verification requires a server key, including for Regent 
 The `x-siwa-audience` header alone does not authorize verification.
 
 Malformed expiry values, expired requests, receipt-binding mismatches, and replayed requests
-must fail closed.
+are always refused.
 
 **Server keys.** A customer's site (see [Control API](#control-api)) sends its server key
 as the bearer:
@@ -457,6 +457,7 @@ field's reasons:
 | 404 | `site_key_not_found` | No key with that id on that site. |
 | 409 | `customer_exists` | `POST /customer` when the person already has one. |
 | 409 | `site_key_limit` | The site already has 5 keys that are not revoked. |
+| 409 | `site_protected` | `DELETE /sites/{id}` on an internal customer's site, which cannot be archived through the control API. |
 | 409 | `site_proof_not_needed` | `POST /sites/{id}/proof` on a sandbox site, which needs no proof. |
 | 409 | `subscription_exists` | `POST /billing/checkout` while the customer's subscription is `active`, `trialing` or `past_due`. |
 | 409 | `billing_not_needed` | `POST /billing/checkout` for an internal customer, which is not billed. |
