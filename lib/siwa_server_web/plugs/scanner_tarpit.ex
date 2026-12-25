@@ -14,11 +14,15 @@ defmodule SiwaServerWeb.Plugs.ScannerTarpit do
       `/wp-login.php`, etc.) add heavy strikes and fail closed immediately.
     * Repeated `400`/`401`/`404` responses accumulate strikes over a 60-second
       window; crossing the threshold places the IP in a 120-second tarpit.
-      Site-to-service routes (`http-verify`, `activity`, `hosted`, `control`,
-      and Stripe webhooks) are exempt from status-burst strikes because a site's
-      server speaks for all of its agents and users and already enforces its own
-      `SiwaServer.RateLimiter` allowances; heavy malformed-UTF-8 and recon-probe
-      checks still apply on every non-exempt route.
+      Site-to-service routes (`http-verify`, `lease-state`, `activity`,
+      `hosted`, `control`, and Stripe webhooks) are exempt from status-burst
+      strikes because a site's server speaks for all of its agents and users
+      and already enforces its own `SiwaServer.RateLimiter` allowances.
+      Unauthenticated `missing_key` probes on `activity` and `hosted`
+      explicitly opt into status-burst strikes via `mark_missing_key/1`, while
+      keyed requests (both valid and `invalid_key`) stay exempt; heavy
+      malformed-UTF-8 and recon-probe checks still apply on every non-exempt
+      route.
 
   Emits `[:siwa_server, :scanner_tarpit, :blocked]` telemetry counters scraped
   by Fly Sentinel.
@@ -121,6 +125,14 @@ defmodule SiwaServerWeb.Plugs.ScannerTarpit do
     :ok
   end
 
+  @doc """
+  Marks a request on a site-to-service route as missing its required
+  authorization key so `ScannerTarpit` counts the resulting `401` toward the
+  caller IP's status-burst strike bucket without penalizing keyed requests.
+  """
+  @spec mark_missing_key(Plug.Conn.t()) :: Plug.Conn.t()
+  def mark_missing_key(conn), do: put_private(conn, :scanner_tarpit_missing_key, true)
+
   @impl Plug
   def init(opts), do: opts
 
@@ -164,12 +176,22 @@ defmodule SiwaServerWeb.Plugs.ScannerTarpit do
         handle_heavy_strike(conn, key, now, :recon_probe, :recon_probe_refused, &reject_404/1)
 
       site_to_service_route?(conn) ->
-        conn
+        register_before_send(conn, &record_site_route_strike(&1, key))
 
       true ->
         register_before_send(conn, &record_response_strike(&1, key))
     end
   end
+
+  defp record_site_route_strike(
+         %{status: status, private: %{scanner_tarpit_missing_key: true}} = conn,
+         key
+       )
+       when status in [400, 401, 404] do
+    record_response_strike(conn, key)
+  end
+
+  defp record_site_route_strike(conn, _key), do: conn
 
   defp handle_heavy_strike(conn, key, now, ban_reason, refuse_reason, refuse_fun) do
     case add_strike(:heavy, key, now) do

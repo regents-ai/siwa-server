@@ -278,10 +278,30 @@ defmodule SiwaServer.Config do
   def activity_reader(authorization),
     do: key_owner(Keyword.fetch!(siwa(), :activity_readers), authorization)
 
+  @doc """
+  Resolves the activity reader from the request's `authorization` header
+  values, separating absent or blank credentials (`:missing_key`) from a
+  non-empty presented key that matches no configured site (`:invalid_key`).
+  """
+  @spec authorize_activity_reader([String.t()]) ::
+          {:ok, String.t()} | {:error, :missing_key | :invalid_key}
+  def authorize_activity_reader(headers) when is_list(headers),
+    do: authorize_site_key(Keyword.fetch!(siwa(), :activity_readers), headers)
+
   @doc "The site whose hosted signing key the Authorization header presents."
   @spec hosted_signer(String.t()) :: {:ok, String.t()} | :error
   def hosted_signer(authorization),
     do: key_owner(Keyword.fetch!(siwa(), :hosted_signers), authorization)
+
+  @doc """
+  Resolves the hosted signer from the request's `authorization` header
+  values, separating absent or blank credentials (`:missing_key`) from a
+  non-empty presented key that matches no configured site (`:invalid_key`).
+  """
+  @spec authorize_hosted_signer([String.t()]) ::
+          {:ok, String.t()} | {:error, :missing_key | :invalid_key}
+  def authorize_hosted_signer(headers) when is_list(headers),
+    do: authorize_site_key(Keyword.fetch!(siwa(), :hosted_signers), headers)
 
   @doc """
   Parses `SIWA_ACTIVITY_READERS`, the sites allowed to read wallet activity, as
@@ -370,6 +390,30 @@ defmodule SiwaServer.Config do
       url -> url
     end
   end
+
+  defp authorize_site_key(keys, [presented]) when is_binary(presented) do
+    if blank_authorization?(presented) do
+      {:error, :missing_key}
+    else
+      case key_owner(keys, presented) do
+        {:ok, site} -> {:ok, site}
+        :error -> {:error, :invalid_key}
+      end
+    end
+  end
+
+  defp authorize_site_key(_keys, headers) do
+    if Enum.all?(headers, &blank_authorization?/1),
+      do: {:error, :missing_key},
+      else: {:error, :invalid_key}
+  end
+
+  defp blank_authorization?(value) when is_binary(value) do
+    trimmed = String.trim(value)
+    trimmed == "" or String.downcase(trimmed) == "bearer"
+  end
+
+  defp blank_authorization?(_other), do: true
 
   defp key_owner(keys, authorization) do
     Enum.find_value(keys, :error, fn {site, key} ->
